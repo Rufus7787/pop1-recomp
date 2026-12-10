@@ -35,6 +35,8 @@
 #include "pop1.h"
 #include "filters.h"
 #include "crt.h"
+#include "light.h"
+#include "gfx.h"
 #include "../ext/macrecomp/runtime/font5x7.h"
 #include <SDL.h>
 #include <stdio.h>
@@ -53,6 +55,8 @@ static SDL_Texture *g_tex, *g_ui;
 static SDL_Texture *g_big;                 /* Remastered: the 4x stage (a render target) */
 static SDL_Texture *g_ftex;                /* a CPU filter's 4x output, copied into the stage */
 static uint32_t *g_fout, *g_prev;          /* that output, and the game frame it was made from */
+static SDL_Texture *g_lit;                 /* CRT looks with torch light: the 1x frame, lit */
+static int g_frame_top;                    /* present_now() called at the top of the game's frame */
 static int g_prev_look = -1;               /* the filter g_fout holds; -1 = nothing yet */
 static int g_ftexk;                        /* the factor g_ftex was made for */
 static int g_bigk;                         /* its factor (3 or 4); 0 = not made yet, -1 = unavailable */
@@ -72,15 +76,42 @@ static const Theme THEMES[] = {
 /* win: the window size, 0 = Auto (largest that fits), else in half steps of
  * the picture (2 = 1x, 3 = 1.5x, ...). look: an index into LOOKS. crop: leave
  * out the rows the colour game never draws in (see view_rect). */
-static struct { int theme, win, fullscreen, scanlines, sound, music, graphics, look, crop; } S = { 0, 0, 0, 0, 1, 1, 1, 1, 1 };
+static struct { int theme, win, fullscreen, scanlines, sound, music, graphics, look, crop, lighting; } S = { 0, 0, 0, 0, 1, 1, 1, 1, 1, 0 };
+/* lighting: 0 off, 1 Classic (light.c), 2 Enhanced (gfx.c: shaders, needs the
+ * OpenGL renderer). gpu: 0 asks SDL for its default renderer, as before the
+ * enhanced lighting existed (Enhanced is then not offered). fx: the parts of
+ * Enhanced, each on or off in pop1.cfg. */
+enum { LIGHT_OFF, LIGHT_CLASSIC, LIGHT_ENHANCED };
+static const char *LIGHTS[] = { "Off", "Classic", "Enhanced" };
+static int g_gpu = 1;
+static int g_gl_failed;                    /* the OpenGL renderer or its shaders could not be had */
+static GfxOpts g_fx = { 1, 1, 1, 1, 1, 1 };
+static int renderer_make(int gl);
+/* the lighting in use: Enhanced falls back to Classic where it can't run */
+static int lighting_now(void){ return S.lighting == LIGHT_ENHANCED && !gfx_available() ? LIGHT_CLASSIC : S.lighting; }
+/* Off -> Classic -> Enhanced. The game is drawn through the system's default
+ * renderer, as it always was, until Enhanced is first chosen: only then is
+ * the renderer made again as an OpenGL one (and stays for this run). */
+static void lighting_next(int dir){
+    int n = (g_gpu && !g_gl_failed) ? 3 : 2;
+    S.lighting = ((S.lighting >= n ? n - 1 : S.lighting) + (dir ? dir : 1) + n) % n;
+    if(S.lighting == LIGHT_ENHANCED && !gfx_available()){
+        renderer_make(1);
+        if(!gfx_available()) S.lighting = dir < 0 ? LIGHT_CLASSIC : LIGHT_OFF;
+    }
+}
 static const char *GRAPHICS[] = { "B&W", "Colour", "LC Colour" };
 /* The looks. Everything from index 1 on is drawn through the 4x stage;
  * the filter decides how the game frame gets to 4x (see filter_into_stage). */
-enum { LOOK_ORIGINAL, LOOK_REMASTERED, LOOK_ADVMAME, LOOK_XBR, LOOK_CRT_MONITOR, LOOK_CRT_TV };
-static const char *LOOKS[] = { "Original", "Remastered", "AdvMAME", "xBR", "CRT Monitor", "CRT TV" };
+enum { LOOK_ORIGINAL, LOOK_REMASTERED, LOOK_ADVMAME, LOOK_XBR, LOOK_MMPX, LOOK_CRT_MONITOR, LOOK_CRT_TV };
+static const char *LOOKS[] = { "Original", "Remastered", "AdvMAME", "xBR", "MMPX", "CRT Monitor", "CRT TV" };
 static const char *LOOK_HINT[] = { "WHOLE PIXELS, LIKE THE MAC", "SHARP PIXELS SCALED 4X TO FILL THE SCREEN",
                                    "SMOOTHED DIAGONALS, STILL PIXEL ART", "SMOOTH CURVES AND EDGES",
+                                   "CLEAN LINES, ONLY THE ORIGINAL COLOURS",
                                    "AN APPLE RGB MONITOR: FINE STRIPES, SOFT GLOW", "A TV: SCANLINES, SHADOW MASK, GLOW" };
+/* The number each look has in pop1.cfg. The menu order can change without
+ * changing these, so a saved look stays the same look (MMPX came later). */
+static const int LOOK_CFG[] = { 0, 1, 2, 3, 6, 4, 5 };
 #define IS_CRT(l) ((l) == LOOK_CRT_MONITOR || (l) == LOOK_CRT_TV)
 #define NLOOKS ((int)(sizeof LOOKS / sizeof *LOOKS))
 #define REMASTERED (S.look != LOOK_ORIGINAL)
@@ -98,8 +129,16 @@ static void cfg_load(void){
         if(sscanf(line, "%31[a-z] = %d", k, &v) != 2) continue;
         if(!strcmp(k, "theme") && v >= 0 && v < NTHEMES) S.theme = v;
         else if(!strcmp(k, "window") && v >= 0 && v <= MAXWIN) S.win = v;   /* the old "scale" is ignored: Auto fits better */
-        else if(!strcmp(k, "look") && v >= 0 && v < NLOOKS) S.look = v;
+        else if(!strcmp(k, "look")){ for(int i = 0; i < NLOOKS; i++) if(LOOK_CFG[i] == v) S.look = i; }
         else if(!strcmp(k, "crop")) S.crop = v != 0;
+        else if(!strcmp(k, "lighting") && v >= 0 && v <= 2) S.lighting = v;
+        else if(!strcmp(k, "gpu")) g_gpu = v != 0;
+        else if(!strcmp(k, "bloom")) g_fx.bloom = v != 0;
+        else if(!strcmp(k, "shadows")) g_fx.shadows = v != 0;
+        else if(!strcmp(k, "relief")) g_fx.relief = v != 0;
+        else if(!strcmp(k, "haze")) g_fx.haze = v != 0;
+        else if(!strcmp(k, "particles")) g_fx.particles = v != 0;
+        else if(!strcmp(k, "vignette")) g_fx.vignette = v != 0;
         else if(!strcmp(k, "fullscreen")) S.fullscreen = v != 0;
         else if(!strcmp(k, "scanlines")) S.scanlines = v != 0;
         else if(!strcmp(k, "graphics") && v >= 0 && v <= 2) S.graphics = v;
@@ -111,11 +150,17 @@ static void cfg_save(void){
     FILE *f = fopen(p, "wb"); if(!f) return;
     fprintf(f, "# Prince of Persia recomp settings\n# graphics: 0 black-and-white, 1 colour (640x480), 2 LC colour (512x384)\n"
                "# look: 0 original (whole-number scaling), 1 remastered (4x, fills the screen), 2 advmame, 3 xbr,\n"
-               "#       4 crt monitor, 5 crt tv\n"
+               "#       4 crt monitor, 5 crt tv, 6 mmpx\n"
                "# crop: 1 = leave out the black rows the colour game never draws in\n"
+               "# lighting: 0 off, 1 classic torch light, 2 enhanced (shaders: shadows, glow, relief, sparks)\n"
+               "#           (a recomp effect: colour modes only, never in the original look)\n"
+               "# gpu: 0 = never switch to OpenGL (enhanced lighting is then not offered)\n"
+               "# bloom, shadows, relief, haze, particles, vignette: the parts of enhanced lighting, 1 on / 0 off\n"
                "# window: 0 auto (largest that fits), else the size in half steps (2 = 1x, 3 = 1.5x, ...)\n"
-               "graphics = %d\nlook = %d\ncrop = %d\ntheme = %d\nwindow = %d\nfullscreen = %d\nscanlines = %d\n",
-            S.graphics, S.look, S.crop, S.theme, S.win, S.fullscreen, S.scanlines);
+               "graphics = %d\nlook = %d\ncrop = %d\nlighting = %d\ntheme = %d\nwindow = %d\nfullscreen = %d\nscanlines = %d\n"
+               "gpu = %d\nbloom = %d\nshadows = %d\nrelief = %d\nhaze = %d\nparticles = %d\nvignette = %d\n",
+            S.graphics, LOOK_CFG[S.look], S.crop, S.lighting, S.theme, S.win, S.fullscreen, S.scanlines,
+            g_gpu, g_fx.bloom, g_fx.shadows, g_fx.relief, g_fx.haze, g_fx.particles, g_fx.vignette);
     fclose(f);
 }
 
@@ -229,16 +274,17 @@ static void ui_small_center(int cx, int y, const char *s, uint32_t c){ ui_small(
 
 /* ---- the menu ---- */
 /* M_SIZE is one row for Fullscreen / Window Auto / the window sizes that
- * fit. Display (the B&W themes) is only shown in B&W and Crop Borders only
- * in colour, so 13 rows are shown: the menu has to fit the 342-line B&W
- * screen, and the 320 rows of the cropped LC screen (rows shrink there). */
-enum { M_GAME, M_RESTART, M_SAVE, M_LOAD, M_SOUND, M_MUSIC, M_GRAPHICS, M_LOOK, M_THEME, M_SIZE, M_CROP, M_SCAN, M_CONTROLS, M_QUIT, M_COUNT };
+ * fit. Display (the B&W themes) is only shown in B&W, Crop Borders and
+ * Lighting only in colour, so B&W shows 13 rows (the menu has to fit its
+ * 342-line screen) and colour 14 (in the 320 rows of the cropped LC screen
+ * the rows shrink to 17 lines). */
+enum { M_GAME, M_RESTART, M_SAVE, M_LOAD, M_SOUND, M_MUSIC, M_GRAPHICS, M_LOOK, M_LIGHT, M_THEME, M_SIZE, M_CROP, M_SCAN, M_CONTROLS, M_QUIT, M_COUNT };
 static void window_size(int *w, int *h);
 static SDL_Rect g_view;                    /* the part of the picture shown (view_rect) */
 static int g_menu_open, g_sel, g_page_controls, g_in_game, g_quit;
 static int g_slot = 1;                     /* the savestate slot (1-9) */
 static char g_toast[96]; static uint32_t g_toast_until;
-static int item_visible(int i){ return !(i == M_THEME && g_graphics_running) && !(i == M_CROP && !g_graphics_running); }
+static int item_visible(int i){ return !(i == M_THEME && g_graphics_running) && !((i == M_CROP || i == M_LIGHT) && !g_graphics_running); }
 static int n_visible(void){ int n = 0; for(int i = 0; i < M_COUNT; i++) n += item_visible(i); return n; }
 /* Row height: 20, less if the shown part of the screen is short. */
 static int row_h(void){ int r = (g_view.h - 78) / n_visible(); return r > 20 ? 20 : r < 16 ? 16 : r; }
@@ -259,6 +305,8 @@ static const char *item_label(int i, char *buf, size_t n){
     case M_THEME:    if(g_graphics_running) return "Display   Colour";
                      snprintf(buf, n, "Display   %s", THEMES[S.theme].name); return buf;
     case M_LOOK:     snprintf(buf, n, "Look   %s", LOOKS[S.look]); return buf;
+    case M_LIGHT:    if(!REMASTERED) return "Lighting   Not In Original";
+                     snprintf(buf, n, "Lighting   %s", LIGHTS[lighting_now()]); return buf;
     case M_CROP:     snprintf(buf, n, "Crop Borders   %s", S.crop ? "On" : "Off"); return buf;
     case M_SIZE:     if(S.fullscreen) return "Size   Fullscreen";
                      if(!S.win) return "Size   Window Auto";
@@ -271,7 +319,7 @@ static const char *item_label(int i, char *buf, size_t n){
     return "";
 }
 static int item_enabled(int i){ return item_visible(i) && !((i == M_RESTART || i == M_SAVE) && !g_in_game)
-                                       && !(i == M_SCAN && IS_CRT(S.look)); }
+                                       && !(i == M_SCAN && IS_CRT(S.look)) && !(i == M_LIGHT && !REMASTERED); }
 
 static const uint32_t GOLD = 0xFFE8B84A, GOLD_DIM = 0xFF8C6A22, CREAM = 0xFFF4E9D0,
                       GREY = 0xFF8A8478, PANEL = 0xE6100C08, SHADE = 0x99000000, SEL = 0xFF2A1F0E;
@@ -295,7 +343,7 @@ static void draw_menu(void){
     ui_clear();
     ui_rect(0, 0, W, H, SHADE);
     int row = ROW, pw = 300, ph = 52 + row * n_visible() + 26, px = (W - pw) / 2, py = g_view.y + (g_view.h - ph) / 2;
-    if(g_page_controls){ ph = 52 + 17 * 13 + 26; py = g_view.y + (g_view.h - ph) / 2; }
+    if(g_page_controls){ ph = 52 + 17 * 14 + 26; py = g_view.y + (g_view.h - ph) / 2; }
     draw_frame(px, py, pw, ph);
     ui_text_center(W / 2, py + 10, "Prince of Persia", GOLD);
     ui_small_center(W / 2, py + 33, "STATIC RECOMPILATION  -  68K MAC TO NATIVE", GREY);
@@ -329,6 +377,7 @@ static void draw_menu(void){
             { "This menu",         "Esc or F1" },
             { "Save / load state", "F5 / F9" },
             { "Next look",         "F2" },
+            { "Lighting (next)","F3" },
             { "Fullscreen",        "F11 or Alt+Enter" },
         };
         int y = py + 56;
@@ -361,6 +410,10 @@ static void draw_menu(void){
     }
     else if(g_sel == M_LOOK)
         ui_small_center(W / 2, py + ph - 18, LOOK_HINT[S.look], GOLD);
+    else if(g_sel == M_LIGHT)
+        ui_small_center(W / 2, py + ph - 18, lighting_now() == LIGHT_ENHANCED ? "SHADOWS, GLOW, RELIEF ON THE STONES, SPARKS   F3" :
+                        lighting_now() ? "WARM, FLICKERING LIGHT FROM THE TORCHES   F3"
+                                       : "THE ROOMS AS THE MAC LIT THEM   F3", GOLD);
     else if(g_sel == M_CROP)
         ui_small_center(W / 2, py + ph - 18, S.crop ? "THE EMPTY BLACK ROWS LEFT OUT: A BIGGER PICTURE" : "THE WHOLE MAC SCREEN, BLACK ROWS INCLUDED", GOLD);
     else if(g_sel == M_SIZE)
@@ -484,16 +537,50 @@ int plat_open(const char *title, int scale){
         SDL_SetWindowPosition(g_win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     }
     SDL_ShowWindow(g_win);
-    g_ren = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_ACCELERATED);
-    if(!g_ren) g_ren = SDL_CreateRenderer(g_win, -1, 0);
-    if(!g_ren){ fprintf(stderr, "renderer: %s\n", SDL_GetError()); return 1; }
-    g_tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, W, H);
-    g_ui  = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, W, H);
-    SDL_SetTextureBlendMode(g_ui, SDL_BLENDMODE_BLEND);
+    /* The OpenGL renderer only when Enhanced lighting is what was left on. */
+    if(!renderer_make(S.lighting == LIGHT_ENHANCED && g_gpu)) return 1;
     g_start_ms = SDL_GetTicks();
     if(S.fullscreen) apply_window();
     g_menu_open = getenv("POPNOMENU") ? 0 : 1;              /* the start menu */
     return (g_tex && g_ui) ? 0 : 1;
+}
+
+/* Everything made with the renderer. */
+static void textures_free(void){
+    if(g_big) SDL_DestroyTexture(g_big);
+    if(g_ftex) SDL_DestroyTexture(g_ftex);
+    if(g_lit) SDL_DestroyTexture(g_lit);
+    crt_free();
+    light_free();
+    gfx_free();
+    g_big = g_ftex = g_lit = NULL; g_bigk = 0; g_prev_look = -1; g_ftexk = 0;
+    if(g_ui) SDL_DestroyTexture(g_ui);
+    if(g_tex) SDL_DestroyTexture(g_tex);
+    g_ui = g_tex = NULL;
+}
+/* The renderer (again): gl = SDL's OpenGL one with the enhanced lighting's
+ * shaders on it; if that can't be had, or gl is 0, the system's default
+ * (Direct3D on Windows, Metal on a Mac), which is what the game always used.
+ * Enhanced lighting needs shaders, and SDL's renderer only leaves room for
+ * them beside its OpenGL driver. */
+static int renderer_make(int gl){
+    textures_free();
+    if(g_ren){ SDL_DestroyRenderer(g_ren); g_ren = NULL; }
+    if(gl && !g_gl_failed){
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+        g_ren = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_ACCELERATED);
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "");
+        if(g_ren && !gfx_init(g_ren)){ gfx_free(); SDL_DestroyRenderer(g_ren); g_ren = NULL; }
+        if(!g_ren){ g_gl_failed = 1; fprintf(stderr, "[display] no OpenGL renderer for enhanced lighting: %s\n", SDL_GetError()); }
+    }
+    if(!g_ren) g_ren = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_ACCELERATED);
+    if(!g_ren) g_ren = SDL_CreateRenderer(g_win, -1, 0);
+    if(!g_ren){ fprintf(stderr, "renderer: %s\n", SDL_GetError()); return 0; }
+    {   SDL_RendererInfo ri; if(SDL_GetRendererInfo(g_ren, &ri) == 0) fprintf(stderr, "[display] renderer: %s\n", ri.name); }
+    g_tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, W, H);
+    g_ui  = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, W, H);
+    if(g_ui) SDL_SetTextureBlendMode(g_ui, SDL_BLENDMODE_BLEND);
+    return g_tex && g_ui;
 }
 
 /* Where the picture goes in the window. Original: the largest whole-number
@@ -521,7 +608,7 @@ static SDL_Rect dest_rect(void){
  * and 4 above, so their work reaches the screen almost 1:1 instead of being
  * shrunk away. Made again when the wanted factor changes. */
 static int stage_factor(const SDL_Rect *d){
-    if(S.look == LOOK_REMASTERED || IS_CRT(S.look)) return 4;
+    if(S.look == LOOK_REMASTERED || S.look == LOOK_MMPX || IS_CRT(S.look)) return 4;   /* MMPX: 2x twice */
     return (double)d->h / g_view.h < 3.5 ? 3 : 4;
 }
 static int big_stage(int want){
@@ -543,12 +630,13 @@ static int big_stage(int want){
 }
 
 /* The filter step: the game frame into the 4x stage. Remastered (nearest
- * neighbour) is a plain copy of g_tex, which samples nearest. AdvMAME and xBR
- * run on the CPU into g_fout, but only over the rows that changed since the
+ * neighbour) is a plain copy of g_tex, which samples nearest. AdvMAME, xBR
+ * and MMPX run on the CPU into g_fout, but only over the rows that changed since the
  * last frame (plus the filter's reach), and only those rows are uploaded. */
 static void filter_into_stage(void){
     int k = g_bigk;
-    if(S.look == LOOK_REMASTERED || IS_CRT(S.look) || (k != 3 && k != 4)){ SDL_RenderCopy(g_ren, g_tex, NULL, NULL); return; }
+    if(S.look == LOOK_REMASTERED || IS_CRT(S.look) || (k != 3 && k != 4) || (S.look == LOOK_MMPX && k != 4)){
+        SDL_RenderCopy(g_ren, g_tex, NULL, NULL); return; }
     if(!g_fout){
         g_fout = malloc((size_t)MAXW * 4 * MAXH * 4 * 4);
         g_prev = malloc((size_t)MAXW * MAXH * 4);
@@ -567,10 +655,12 @@ static void filter_into_stage(void){
         while(y1 > y0 && !memcmp(g_px + (y1 - 1) * W, g_prev + (y1 - 1) * W, (size_t)W * 4)) y1--;
     }
     if(y0 < y1){
-        y0 = y0 - FILTER_REACH < 0 ? 0 : y0 - FILTER_REACH;
-        y1 = y1 + FILTER_REACH > H ? H : y1 + FILTER_REACH;
-        if(S.look == LOOK_ADVMAME) filter_advmame(g_px, W, H, g_fout, k, y0, y1);
-        else                       filter_xbr(g_px, W, H, g_fout, k, y0, y1);
+        int reach = S.look == LOOK_MMPX ? MMPX_REACH : FILTER_REACH;
+        y0 = y0 - reach < 0 ? 0 : y0 - reach;
+        y1 = y1 + reach > H ? H : y1 + reach;
+        if(S.look == LOOK_ADVMAME)   filter_advmame(g_px, W, H, g_fout, k, y0, y1);
+        else if(S.look == LOOK_MMPX) filter_mmpx(g_px, W, H, g_fout, y0, y1);
+        else                         filter_xbr(g_px, W, H, g_fout, k, y0, y1);
         SDL_Rect r = { 0, y0 * k, W * k, (y1 - y0) * k };
         SDL_UpdateTexture(g_ftex, &r, g_fout + (size_t)y0 * k * W * k, W * k * 4);
         memcpy(g_prev, g_px, (size_t)W * H * 4);
@@ -579,17 +669,39 @@ static void filter_into_stage(void){
     SDL_RenderCopy(g_ren, g_ftex, NULL, NULL);
 }
 
+/* Torch light on the picture in the current render target (`target`, the
+ * game frame at k times its size): Enhanced where it runs and has a room to
+ * light, else Classic. */
+static int g_enh;                          /* this frame is lit by gfx.c */
+static void light_on(SDL_Texture *target, int k){
+    if(g_enh) gfx_apply(g_ren, target); else light_draw(g_ren, k);
+}
+
 /* The CRT looks: the 4x stage holds the plain game, crt.c builds the CRT
  * picture on the window from it, and the menu and toasts go on top through
  * the same stage (scaled smoothly, as in the other looks) without the
- * effect, so they stay readable. */
+ * effect, so they stay readable. Torch light goes on before the CRT effect,
+ * into the stage and, for the TV and the glow, into a lit copy of the 1x
+ * frame. */
 static int crt_present(const SDL_Rect *d, int ui){
     int k = g_bigk;
+    SDL_Texture *game = g_tex;
     SDL_SetRenderTarget(g_ren, g_big);
     SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_NONE);
     SDL_RenderCopy(g_ren, g_tex, NULL, NULL);
+    light_on(g_big, k);
+    if(light_visible()){
+        /* the TV and the glow work from the 1x frame: light that too */
+        if(!g_lit) g_lit = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, W, H);
+        if(g_lit){
+            SDL_SetRenderTarget(g_ren, g_lit);
+            SDL_RenderCopy(g_ren, g_tex, NULL, NULL);
+            light_on(g_lit, 1);
+            game = g_lit;
+        }
+    }
     SDL_SetRenderTarget(g_ren, NULL);
-    if(!crt_draw(g_ren, S.look == LOOK_CRT_TV, g_tex, &g_view, g_big, k, d)) return 0;
+    if(!crt_draw(g_ren, S.look == LOOK_CRT_TV, game, &g_view, g_big, k, d)) return 0;
     if(ui){
         SDL_SetRenderTarget(g_ren, g_big);
         SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 0);
@@ -608,6 +720,11 @@ static int crt_present(const SDL_Rect *d, int ui){
 
 static void present_now(void){
     if(!g_ren) return;
+    {   /* POPF3=s: the next lighting at that second, as F3 would (headless checks) */
+        static int done; const char *e = getenv("POPF3");
+        if(e && !done && pop_wall_ticks() >= (uint32_t)(60 * atof(e))){ done = 1; lighting_next(1);
+            fprintf(stderr, "[ui] lighting -> %s\n", LIGHTS[lighting_now()]); }
+    }
     g_last_present = SDL_GetTicks();
     g_view = view_rect();
     uint32_t base = mr_screen_base();
@@ -632,10 +749,14 @@ static void present_now(void){
                 }
             }
         }
-    } else
+        /* torch light: never in Original, not while a dialog is up */
+        light_update(S.lighting && REMASTERED && !pop_dialog_rect(&o), M.mem + cb, W, H, crb, pal, g_frame_top);
+        g_enh = lighting_now() == LIGHT_ENHANCED && light_visible() && gfx_frame(g_ren, g_px, W, H, &g_fx);
+    } else { g_enh = 0;
     for(int y = 0; y < H; y++){
         const uint8_t *row = M.mem + base + (uint32_t)y * (W / 8);
         for(int x = 0; x < W; x++) g_px[y * W + x] = ((row[x >> 3] >> (7 - (x & 7))) & 1) ? t->ink : t->paper;
+    }
     }
     SDL_UpdateTexture(g_tex, NULL, g_px, W * 4);
     int toast = g_toast[0] && SDL_GetTicks() < g_toast_until, ui = g_menu_open || toast;
@@ -660,6 +781,7 @@ static void present_now(void){
         SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
         SDL_RenderClear(g_ren);
         filter_into_stage();
+        light_on(g_big, k);                            /* torch light, on the filtered picture */
         if(S.scanlines && d.h >= g_view.h * 2){       /* the lower half of each line, darkened */
             static SDL_Rect r[MAXH];
             for(int y = 0; y < H; y++){ r[y].x = 0; r[y].y = y * k + k - k / 2; r[y].w = W * k; r[y].h = k / 2; }
@@ -761,6 +883,7 @@ static void menu_activate(int i, int dir){
     case M_SIZE: size_step(dir); cfg_save(); break;
     case M_CROP: S.crop = !S.crop; if(!S.fullscreen) apply_window(); else g_view = view_rect(); cfg_save(); break;
     case M_SCAN: S.scanlines = !S.scanlines; cfg_save(); break;
+    case M_LIGHT: lighting_next(dir); cfg_save(); break;
     case M_CONTROLS: g_page_controls = pop_pad_count() ? 2 : 1; break;   /* the controller page if one is in */
     case M_QUIT: g_quit = 1; break;
     }
@@ -780,6 +903,14 @@ int pop_ui_key(const void *ev){
         char msg[64]; snprintf(msg, sizeof msg, "LOOK: %s", LOOKS[S.look]);
         for(char *c = msg; *c; c++) if(*c >= 'a' && *c <= 'z') *c -= 32;
         pop_toast(msg);
+        return 1;
+    }
+    if(k == SDLK_F3){                                   /* the next lighting (Shift: the previous) */
+        if(!g_graphics_running){ pop_toast("LIGHTING: COLOUR MODES ONLY"); return 1; }
+        if(!REMASTERED){ pop_toast("LIGHTING: NOT IN THE ORIGINAL LOOK"); return 1; }
+        lighting_next((e->key.keysym.mod & KMOD_SHIFT) ? -1 : 1); cfg_save();
+        pop_toast(S.lighting == LIGHT_ENHANCED ? "LIGHTING: ENHANCED" : S.lighting ? "LIGHTING: CLASSIC" :
+                  (g_gl_failed ? "LIGHTING: OFF (ENHANCED NEEDS OPENGL)" : "LIGHTING: OFF"));
         return 1;
     }
     if(k == SDLK_F5 && g_in_game){ pop_state_request(1, g_slot); g_menu_open = 0; return 1; }
@@ -817,7 +948,7 @@ void pop_frame(void){
      * blanked the play area for a new room), for at most three frames. */
     static int held;
     if(pop_update_owed() && !g_menu_open && held < 3) held++;
-    else { held = 0; present_now(); }
+    else { held = 0; g_frame_top = 1; present_now(); g_frame_top = 0; }
     while(g_menu_open && g_in_game){
         SDL_Event e;
         while(SDL_PollEvent(&e)){
@@ -904,14 +1035,9 @@ int plat_next_event(int *what, int *msg, int *h, int *v){
     evhead = (evhead + 1) % EVQ; return 1;
 }
 void plat_shutdown(void){
-    if(g_big) SDL_DestroyTexture(g_big);
-    if(g_ftex) SDL_DestroyTexture(g_ftex);
-    crt_free();
-    g_big = g_ftex = NULL; g_bigk = 0; g_prev_look = -1;
-    if(g_ui) SDL_DestroyTexture(g_ui);
-    if(g_tex) SDL_DestroyTexture(g_tex);
+    textures_free();
     if(g_ren) SDL_DestroyRenderer(g_ren);
     if(g_win) SDL_DestroyWindow(g_win);
-    g_ui = g_tex = NULL; g_ren = NULL; g_win = NULL;
+    g_ren = NULL; g_win = NULL;
     SDL_Quit();
 }

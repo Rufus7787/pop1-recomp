@@ -984,3 +984,191 @@ loads, Controls page lists the menu's buttons.
 
 (Also: the previous build never reached Rufus's PC; the game was running
 when it was copied over, so he was still on the first layout.)
+
+## 2026-11-09 — MMPX look
+
+A seventh look, *MMPX*, after *xBR*: "MMPX Style-Preserving Pixel Art
+Magnification" by Morgan McGuire and Mara Gagiu (JCGT 2021, reference code
+MIT), written for this project in `src/filters.c` from the paper's rules.
+
+- MMPX is a 2× filter, so the look runs it twice for 4× (always 4×; its
+  stage is not dropped to 3× on small screens like AdvMAME and xBR, there
+  being no 3× form). If the GPU can't hold a 4× stage it falls back to the
+  plain nearest copy.
+- It only ever copies a source pixel, never mixes two: checked on a game
+  frame, every one of the 4.9 million output pixels has a colour that is in
+  the 1× frame. Its rules keep what Scale2x would round off: single pixels,
+  1-pixel lines (the torch holder's thin strokes), crossings and the tips
+  of shapes; 1:1 and 2:1 slopes become straight lines, the darker colour
+  winning so outlines stay closed.
+- Like the other filters, only the rows that changed are done again. MMPX
+  reads 3 pixels away in each pass, so the band is widened by 5 rows
+  (`MMPX_REACH`), and the 2× picture between the passes is kept from frame
+  to frame. The seven rows it reads are copied into a small ring of padded
+  lines, so the loop has no edge checks.
+- Timing, one core, 640×480 → 2560×1920: full frame (a room change)
+  11.3 ms, a 60-row band 1.9 ms (AdvMAME 4× 2.9 ms, xBR 4× 20 ms).
+- `pop1.cfg` keeps the numbers the looks already had (CRT Monitor stays 4,
+  CRT TV 5) and MMPX is 6, so a saved look stays the same look; the menu
+  order is separate (`LOOK_CFG`).
+
+Checked with the real game (Linux, headless): Level 1 in MMPX, the menu
+with the hint "CLEAN LINES, ONLY THE ORIGINAL COLOURS".
+
+## 2026-11-09 — Torch lighting (a recomp-only effect)
+
+**Where the torches are.** Found in the disassembly and checked live:
+
+- The level is at `A5-0x16E2`, 2304 bytes: at level start CODE 3 `0x3a8`
+  does `GetResource('LEVL', level)` (level number in `A5-0x56F4`) and
+  BlockMoves `0x900` bytes there. The layout is the one every PoP shares:
+  foreground 24 rooms × 30 tiles, modifiers 24 × 30, door links, room links
+  (`A5-0xF42`, 4 bytes a room), start room/tile (`A5-0xEA2`/`-0xEA1`),
+  guards. A tile's low 5 bits are its type: 19 torch, 30 torch with
+  debris, 10 potion (kind = modifier >> 5 in memory; the LEVL file has
+  1-5, the game shifts it at load). The foreground in memory is the
+  resource byte for byte; the modifiers differ (wall patterns are
+  randomised at load).
+- The room on screen is the word at `A5-0x4596` (drawn_room). CODE 4
+  `0x3256` (load_room_links) loads its neighbours into `A5-0x4594` left,
+  `-0x4592` right, `-0x4590` up, `-0x458E` down. CODE 4 `0x51a2` is
+  get_room_address (curr_room_tiles at `A5-0x427E`, modifiers at
+  `-0x427A`, loaded_room at `-0x4280`), which the game also calls for
+  other rooms, so it is drawn_room that counts.
+- On the screen (measured, start room patched to room 5 in a scratch copy
+  of the resource fork): Colour 640×480 has 64-pixel tiles and 126-pixel
+  rows from y = 40; a torch's flame is centred at x = 64·col + 94 (in the
+  next tile's space), y = row top + 28, about 35 pixels tall. LC 512×384:
+  51.2-pixel tiles, 104-pixel rows from y = 25, flame at 51.2·col + 75,
+  row top + 23. A potion: Colour 64·col + 46, LC 51.2·col + 37.
+
+**When to light.** drawn_room keeps its value outside play, so the tiles
+alone could put light in the title or the princess scenes. A torch is lit
+once its flame colours (the screen indices of #FF8500 and #FFF300, found
+in the colour table) have been seen at its spot since the room came up; it
+then stays lit while the prince walks in front of it. A potion needs its
+flask colours on its spot every frame (it goes when drunk). And the whole
+effect is only on while 70% of the room's wall tiles are on the screen
+and the health line is drawn; it fades in and out over a quarter second.
+The room is only read at the top of the game's frame (mid-frame the game
+borrows drawn_room to draw the row above). Checked: intro, title and story
+come out pixel-identical with lighting on and off.
+
+**Drawing** (`src/light.c`, SDL render blend modes only):
+1. a light map at the game's own size: dim everywhere (214, 212, 222 of
+   255: a little darker and cooler), a soft pool added around each torch
+   (warm white, centred a third of a row below the flame, 1.6 tiles by 0.8
+   rows), a faint one round a potion, white over the status line;
+2. multiplied over the picture (`BLENDMODE_MOD`), stretched smoothly;
+3. added on top (`BLENDMODE_ADD`): a faint orange cast round the flame,
+   a small glow on it, and a tiny glow on a potion in its liquid's colour
+   (the most saturated pixel round the bubbles). Scaled down in palette
+   fades (by the flame orange's brightness in the colour table).
+Each torch flickers on its own (two slow waves and smoothed noise, ±8%).
+All strengths are in `TUNE` at the top of the file.
+
+It goes into the 4× stage right after the filter (so it lines up in
+Remastered, AdvMAME, xBR and MMPX at every size), before scanlines and the
+menu. The CRT looks get it in the stage and in a lit copy of the 1× frame
+(the TV picture and the glow come from that), so it is under the CRT
+effect. Never in *Original*, never in B&W, not while a dialog is up.
+
+Menu: *Lighting On/Off* after *Look* (colour only; "Not In Original" in
+the Original look), **F3** toggles it with a toast, and it is on the
+Controls page. Colour menus have 14 rows now; in the cropped LC picture
+they are 17 lines high and still fit. `pop1.cfg`: `lighting = 0/1`, off
+by default.
+
+Checked with the real game (Linux, headless) in Remastered, MMPX, CRT
+Monitor and CRT TV (Colour) and Remastered (LC): the light sits on the
+flames in each.
+
+Not handled: the upside-down potion (the room is drawn flipped; the walls
+check then fails and the light fades out until it is undone).
+
+## 2026-11-13 — Enhanced lighting: shaders (a recomp-only effect)
+
+Rufus wanted to go further than the torch light, with everything modern
+that fits, and always a way back to the game as it was. So: *Lighting* is
+now Off / Classic / Enhanced. Classic is `light.c`, untouched (checked: same
+picture as before apart from the flames' own animation). Enhanced is new,
+`src/gfx.c`. The state before this work is the branch
+`backup-before-enhanced-graphics`.
+
+**Shaders next to SDL's renderer.** SDL2's renderer has no shaders of its
+own, but its OpenGL driver shares its context: after `SDL_RenderFlush` any
+GL call can be made, as long as SDL finds GL's state as it left it.
+`gfx.c` saves and restores everything it touches (`glPushAttrib`, the bound
+framebuffer, the program through the ARB handle SDL itself uses), finds
+SDL's texture by `SDL_GL_BindTexture`, and draws with OpenGL 2.1 / GLSL 1.20
+(framebuffer objects, RGBA16F). Functions are loaded by name
+(`SDL_GL_GetProcAddress`; Windows exports only GL 1.1), under `qgl...`
+names because `SDL_opengl.h` declares the `gl...` ones.
+
+**The renderer changes only when asked.** The game starts on the system's
+default renderer (Direct3D on Windows), exactly as before, unless
+`lighting = 2` was saved. Choosing Enhanced makes the renderer again as
+"opengl" (`renderer_make`: all textures freed and made again). If that or
+the shaders fail, Enhanced is not offered and the default renderer comes
+back. `gpu = 0` in `pop1.cfg` forbids OpenGL.
+
+**What it draws.** At the game's own size, once per frame (`gfx_frame`):
+1. occluders from the room's tiles (`light_room`): walls and pillars red,
+   floor slabs green, half size, blurred once. Measured on a frame: a wall
+   tile is 64 × 126 from (64·col, 40 + 126·row + 3); a floor's front face is
+   the 8 rows around the row's bottom line;
+2. the light pass: per pixel, per light (torches, potions in their liquid's
+   colour, a sword flash): falloff, 24 steps through the occluders towards
+   the light (light gets ~34 px into stone, so faces near a torch are lit),
+   relief from a normal made of the frame's own brightness, shadows of the
+   Prince and the guard, corner darkening from stone close by. Second
+   output: light in the air;
+3. bloom: the bright parts down five sizes (13-tap) and up again (tent).
+Per target (`gfx_apply`: the 4× stage, and the 1× frame for the CRT looks):
+picture × light, the black background as a faint wall, flames boosted, heat
+haze, bloom, vignette, a tone curve that is the identity below 0.75, a
+dither; then particles. The effect fades with `light_level()`, so title,
+story and princess scenes stay untouched, as with Classic.
+
+**The Prince and the guard.** Found by dumping the globals while the
+Prince walked: the 16-byte character record every PoP has, 18 bytes apart,
+Kid at `A5-0x46BA`, Guard at `A5-0x46A8` (byte 0 frame, 1 x, 2 y,
+3 direction, 4 column, 5 row, 6 action, 9 room, 13 alive; frame numbers are
+the DOS game's, 15 = standing). On the frame: x = (x − 58)·tile/14 +
+0.21·tile, feet at top + y·row/63. Each is a soft upright capsule for the
+shadows, with a dark patch under the feet when on the ground.
+
+**Things that happen.** `play_sound_hook` (the rumble's) also calls
+`pop_gfx_sound`: land soft/med/hard → dust at the Prince's feet; sword on
+sword, hit guard, hit kid → sparks and a short flash between the two. A
+loose floor leaving the room's tiles → dust; debris appearing → more.
+Torches throw sparks; dust drifts and shows where the light is.
+
+**Checked** (Linux, headless, Mesa llvmpipe; and the Windows exe under
+Wine 9): Remastered, xBR, CRT Monitor, CRT TV in Colour, Remastered in LC;
+Original is pixel-identical with lighting 0 and 2; starting on Direct3D
+with Classic and stepping to Enhanced (`POPF3=7`) remakes the renderer and
+carries on. New knobs: `POPGFXDEBUG=1` (tints occluders and capsules),
+`POPGFXTEST=puff@6|clash@6`, `POPF3=s`.
+
+Not tested: a real Windows PC and graphics card, macOS. Not done yet:
+light through windows and gates (needs the sprites as separate layers),
+shadows shaped like the figure rather than a capsule, a shader CRT, the
+upside-down room.
+
+### Enhanced lighting: the Prince next to a torch
+
+Rufus's first look on his PC: next to a torch the Prince went pale and
+pinkish, with a haze over him, and his shadow was a long wedge across the
+back wall. Three causes, three fixes:
+- the light in the air was added over everything, the Prince included: now
+  it shows fully only against the dark background, a quarter of it over
+  the Prince and the stones (and it is weaker: 0.030 from 0.050);
+- the glow took anything bright, so his white trousers glowed: now it is
+  the flames, plus only what is far brighter than white (threshold 1.6);
+- the light close to a flame levelled off too late: stronger roll-off,
+  relief capped lower.
+The character shadow was cast like a 2D ray from the torch to the edge of
+the light. The wall is behind the figure, so the shadow on it is now the
+figure's capsule moved a short way away from the light (up to 0.4 tile),
+softer the further it moves.

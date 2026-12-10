@@ -50,6 +50,8 @@ jobs:
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-SDL2
             mingw-w64-x86_64-python
+            mingw-w64-x86_64-python-pip
+            mingw-w64-x86_64-python-capstone
 
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
@@ -61,6 +63,24 @@ jobs:
 
       - name: Check the Python tools
         run: python3 -m py_compile tools/*.py
+
+      # The packages tools/prepare.py needs, installed the way the README says.
+      # Without the game prepare.py itself cannot run here, but the scripts it
+      # calls can at least be loaded.
+      - name: Install the Python packages (Windows, as in the README)
+        if: runner.os == 'Windows'
+        run: pip install --break-system-packages machfs macresources
+
+      - name: Install the Python packages (Linux, as in the README)
+        if: runner.os == 'Linux'
+        run: python3 -m pip install --break-system-packages machfs macresources capstone
+
+      - name: Check that the disk and lifting tools load
+        if: runner.os != 'macOS'   # the Mac has its own script, checked below
+        run: |
+          python3 ext/macrecomp/tools/extract_resources.py --help
+          python3 ext/macrecomp/tools/disasm_code.py --help
+          python3 tools/lift.py --help
 
       - name: Configure
         run: cmake -S . -B build -G Ninja -DPOP1_SOURCES_ONLY=ON -DCMAKE_BUILD_TYPE=Release

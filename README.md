@@ -3,7 +3,7 @@
 **Game:** *Prince of Persia*, Macintosh version (Brøderbund, 1992, Motorola 68k).
 **Approach:** static recompilation. **Not** the 1989 Apple II or 1990 DOS version.
 
-[![Build check](https://github.com/RufusFrederiks/pop1-recomp/actions/workflows/build.yml/badge.svg)](https://github.com/RufusFrederiks/pop1-recomp/actions/workflows/build.yml)
+[![Build check](https://github.com/Rufus7787/pop1-recomp/actions/workflows/build.yml/badge.svg)](https://github.com/Rufus7787/pop1-recomp/actions/workflows/build.yml)
 (Windows, Linux and macOS: the code compiles. GitHub never has the game, so
 this is not a playable build; that you make from your own disks, below.)
 
@@ -73,18 +73,37 @@ This project does not say where to get the game; use your own copy.
 
 ## Building
 
-Needs Python 3 (`pip install -r ext/macrecomp/tools/requirements.txt`), CMake,
-a C compiler and SDL2. On Windows the easy route is MSYS2's MinGW64 shell:
-`pacman -S mingw-w64-x86_64-{gcc,cmake,ninja,SDL2,python,python-pip}`.
-On Debian/Ubuntu (also inside WSL on Windows):
-`sudo apt install build-essential cmake ninja-build libsdl2-dev python3-pip`.
-On Fedora: `sudo dnf install gcc cmake ninja-build SDL2-devel python3-pip`.
+Needs Python 3 with three packages (machfs, macresources, capstone), CMake,
+a C compiler and SDL2.
+
+**Windows**: the easy route is [MSYS2](https://www.msys2.org/). In its
+*MINGW64* shell:
 
 ```sh
-git clone --recursive https://github.com/RufusFrederiks/pop1-recomp
+pacman -S git mingw-w64-x86_64-{gcc,cmake,ninja,SDL2,python,python-pip,python-capstone}
+pip install --break-system-packages machfs macresources
+```
+
+(capstone comes from pacman there. The pip option sounds worse than it is:
+MSYS2 asks for it whenever pip installs outside a virtual environment.)
+
+**Debian/Ubuntu** (also inside WSL on Windows):
+
+```sh
+sudo apt install git build-essential cmake ninja-build libsdl2-dev python3-pip
+python3 -m pip install --break-system-packages machfs macresources capstone
+```
+
+**Fedora**: `sudo dnf install git gcc cmake ninja-build SDL2-devel python3-pip`,
+then `python3 -m pip install --user machfs macresources capstone`.
+
+Then, on all of them:
+
+```sh
+git clone --recursive https://github.com/Rufus7787/pop1-recomp
 cd pop1-recomp
 # put "Prince of Persia (Disk 1 of 3).dc42" (and disks 2, 3) in original/
-python tools/prepare.py
+python3 tools/prepare.py
 cmake -S . -B build -G Ninja
 cmake --build build
 ./build/pop1            # run from the repo root: it reads work/
@@ -134,7 +153,7 @@ they are missing); everything else it fetches into `build-mac/`, nothing
 is installed elsewhere and no Homebrew is needed:
 
 ```sh
-git clone --recursive https://github.com/RufusFrederiks/pop1-recomp
+git clone --recursive https://github.com/Rufus7787/pop1-recomp
 cd pop1-recomp
 tools/build-mac.sh /path/to/folder/with/the/disks    # or put them in original/
 open "game/Prince of Persia.app"

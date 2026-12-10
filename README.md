@@ -283,6 +283,6 @@ For headless runs: `SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software`.
 - [x] Controllers: Xbox, PlayStation, Switch Pro; menu, rumble, remappable (tested by Claude with a virtual controller)
 - [x] Sprite extractor (colour sets to PNG, for the HD work)
 - [x] Level 1 finishable (played through on Windows)
-- [ ] Levels 2 and up tested (1 to 4 played through on Windows, no bugs; rest in progress)
+- [ ] Levels 2 and up tested (1 to 8 played through on Windows, no bugs or crashes; 9 to 12 and the ending still to do)
 - [ ] Sound effects checked, music seams fixed
 - [ ] Copy-protection screen checked

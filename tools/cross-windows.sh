@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Cross-compile the game for Windows from Linux (MinGW-w64 + SDL2).
+# (On Windows itself this is not needed: MSYS2 + cmake -DPOP1_STANDALONE=ON
+# makes the same exe, see README.)
 #
 #   tools/cross-windows.sh /path/to/SDL2-2.30.x/x86_64-w64-mingw32
 #       -> build/pop1.exe + build/SDL2.dll (console; reads work/files/)

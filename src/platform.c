@@ -82,7 +82,7 @@ static struct { int theme, win, fullscreen, scanlines, sound, music, graphics, l
  * enhanced lighting existed (Enhanced is then not offered). fx: the parts of
  * Enhanced, each on or off in pop1.cfg. */
 enum { LIGHT_OFF, LIGHT_CLASSIC, LIGHT_ENHANCED };
-static const char *LIGHTS[] = { "Off", "Classic", "Enhanced" };
+static const char *LIGHTS[] = { "Off", "Classic", "Enhanced (Exp.)" };
 static int g_gpu = 1;
 static int g_gl_failed;                    /* the OpenGL renderer or its shaders could not be had */
 static GfxOpts g_fx = { 1, 1, 1, 1, 1, 1 };
@@ -142,6 +142,13 @@ static void cfg_load(void){
         else if(!strcmp(k, "fullscreen")) S.fullscreen = v != 0;
         else if(!strcmp(k, "scanlines")) S.scanlines = v != 0;
         else if(!strcmp(k, "graphics") && v >= 0 && v <= 2) S.graphics = v;
+        else if(!strcmp(k, "cheats")) g_cheat.on = v != 0;
+        else if(!strcmp(k, "cheattime") && v >= 0 && v <= 3) g_cheat.time = v;
+        else if(!strcmp(k, "cheathealth") && v >= 0 && v <= 3) g_cheat.health = v;
+        else if(!strcmp(k, "cheatgod") && v >= 0 && v <= 2) g_cheat.god = v;
+        else if(!strcmp(k, "cheatfall")) g_cheat.nofall = v != 0;
+        else if(!strcmp(k, "cheatguards")) g_cheat.weak = v != 0;
+        else if(!strcmp(k, "cheattimer")) g_cheat.timer = v != 0;
     }
     fclose(f);
 }
@@ -157,10 +164,15 @@ static void cfg_save(void){
                "# gpu: 0 = never switch to OpenGL (enhanced lighting is then not offered)\n"
                "# bloom, shadows, relief, haze, particles, vignette: the parts of enhanced lighting, 1 on / 0 off\n"
                "# window: 0 auto (largest that fits), else the size in half steps (2 = 1x, 3 = 1.5x, ...)\n"
+               "# cheats: 1 = cheat mode on (the rest only count then). cheattime: 0 60 min, 1 75, 2 90,\n"
+               "#   3 unlimited; cheathealth: 0 normal, 1 5 bottles, 2 7, 3 10; cheatgod: 0 off, 1 swords only,\n"
+               "#   2 full; cheatfall: no fall damage; cheatguards: one hit kills a guard; cheattimer: show the clock\n"
                "graphics = %d\nlook = %d\ncrop = %d\nlighting = %d\ntheme = %d\nwindow = %d\nfullscreen = %d\nscanlines = %d\n"
-               "gpu = %d\nbloom = %d\nshadows = %d\nrelief = %d\nhaze = %d\nparticles = %d\nvignette = %d\n",
+               "gpu = %d\nbloom = %d\nshadows = %d\nrelief = %d\nhaze = %d\nparticles = %d\nvignette = %d\n"
+               "cheats = %d\ncheattime = %d\ncheathealth = %d\ncheatgod = %d\ncheatfall = %d\ncheatguards = %d\ncheattimer = %d\n",
             S.graphics, LOOK_CFG[S.look], S.crop, S.lighting, S.theme, S.win, S.fullscreen, S.scanlines,
-            g_gpu, g_fx.bloom, g_fx.shadows, g_fx.relief, g_fx.haze, g_fx.particles, g_fx.vignette);
+            g_gpu, g_fx.bloom, g_fx.shadows, g_fx.relief, g_fx.haze, g_fx.particles, g_fx.vignette,
+            g_cheat.on, g_cheat.time, g_cheat.health, g_cheat.god, g_cheat.nofall, g_cheat.weak, g_cheat.timer);
     fclose(f);
 }
 
@@ -278,10 +290,11 @@ static void ui_small_center(int cx, int y, const char *s, uint32_t c){ ui_small(
  * Lighting only in colour, so B&W shows 13 rows (the menu has to fit its
  * 342-line screen) and colour 14 (in the 320 rows of the cropped LC screen
  * the rows shrink to 17 lines). */
-enum { M_GAME, M_RESTART, M_SAVE, M_LOAD, M_SOUND, M_MUSIC, M_GRAPHICS, M_LOOK, M_LIGHT, M_THEME, M_SIZE, M_CROP, M_SCAN, M_CONTROLS, M_QUIT, M_COUNT };
+enum { M_GAME, M_RESTART, M_SAVE, M_LOAD, M_SOUND, M_MUSIC, M_GRAPHICS, M_LOOK, M_LIGHT, M_THEME, M_SIZE, M_CROP, M_SCAN, M_CONTROLS, M_CHEATS, M_QUIT, M_COUNT };
 static void window_size(int *w, int *h);
 static SDL_Rect g_view;                    /* the part of the picture shown (view_rect) */
 static int g_menu_open, g_sel, g_page_controls, g_in_game, g_quit;
+static int g_page_cheats, g_csel, g_goto = 2;  /* the Cheats page: open, its row, the level to go to */
 static int g_slot = 1;                     /* the savestate slot (1-9) */
 static char g_toast[96]; static uint32_t g_toast_until;
 static int item_visible(int i){ return !(i == M_THEME && g_graphics_running) && !((i == M_CROP || i == M_LIGHT) && !g_graphics_running); }
@@ -314,11 +327,13 @@ static const char *item_label(int i, char *buf, size_t n){
     case M_SCAN:     if(IS_CRT(S.look)) return "Scanlines   Built In";
                      snprintf(buf, n, "Scanlines   %s", S.scanlines ? "On" : "Off"); return buf;
     case M_CONTROLS: return "Controls";
+    case M_CHEATS:   return g_cheat.on ? "Cheats   On" : "Cheats   Off";
     case M_QUIT:     return "Quit";
     }
     return "";
 }
 static int item_enabled(int i){ return item_visible(i) && !((i == M_RESTART || i == M_SAVE) && !g_in_game)
+                                       && !(i == M_RESTART && !pop_in_level())
                                        && !(i == M_SCAN && IS_CRT(S.look)) && !(i == M_LIGHT && !REMASTERED); }
 
 static const uint32_t GOLD = 0xFFE8B84A, GOLD_DIM = 0xFF8C6A22, CREAM = 0xFFF4E9D0,
@@ -339,15 +354,102 @@ static void draw_frame(int x, int y, int w, int h){
     }
 }
 
+/* ---- the Cheats page (cheat.c does the work) ---- */
+enum { C_ON, C_TIME, C_ADDTIME, C_HEALTH, C_REFILL, C_GOD, C_FALL, C_WEAK, C_TIMER, C_GOTO, C_SKIP, C_BACK, C_COUNT };
+static const char *C_TIMES[] = { "60 Min", "75 Min", "90 Min", "Unlimited" };
+static const char *C_HEALTHS[] = { "Normal", "5 Bottles", "7 Bottles", "10 Bottles" };
+static const char *C_GODS[] = { "Off", "Swords Only", "Full" };
+static const char *C_HINT[] = {
+    "OFF: THE GAME EXACTLY AS IT WAS",
+    "THE TIME LIMIT; UNLIMITED STOPS THE CLOCK",
+    "ENTER: 15 MORE MINUTES NOW",
+    "MORE BOTTLES OF HEALTH, THE NEW ONES FULL",
+    "ENTER: FILL ALL YOUR BOTTLES",
+    "SWORDS: GUARDS CAN'T HURT YOU.  FULL: NOTHING CAN",
+    "EVERY FALL LANDS SOFTLY",
+    "ONE HIT KILLS A GUARD",
+    "THE TIME LEFT, IN THE CORNER",
+    "LEFT/RIGHT: THE LEVEL   ENTER: GO THERE",
+    "ENTER: ON TO THE NEXT LEVEL",
+    "",
+};
+static int citem_enabled(int i){
+    if(i == C_ON || i == C_BACK) return 1;
+    if(!g_cheat.on) return 0;
+    if(i == C_ADDTIME) return pop_cheat_level() && g_cheat.time != 3;
+    if(i == C_REFILL || i == C_GOTO || i == C_SKIP) return pop_cheat_level() != 0;
+    return 1;
+}
+static const char *citem_label(int i, char *buf, size_t n){
+    switch(i){
+    case C_ON:      return g_cheat.on ? "Cheat Mode   On" : "Cheat Mode   Off";
+    case C_TIME:    snprintf(buf, n, "Time Limit   %s", C_TIMES[g_cheat.time]); return buf;
+    case C_ADDTIME: return "Add 15 Minutes";
+    case C_HEALTH:  snprintf(buf, n, "Health   %s", C_HEALTHS[g_cheat.health]); return buf;
+    case C_REFILL:  return "Refill Health";
+    case C_GOD:     snprintf(buf, n, "God Mode   %s", C_GODS[g_cheat.god]); return buf;
+    case C_FALL:    snprintf(buf, n, "No Fall Damage   %s", g_cheat.nofall ? "On" : "Off"); return buf;
+    case C_WEAK:    snprintf(buf, n, "Weak Guards   %s", g_cheat.weak ? "On" : "Off"); return buf;
+    case C_TIMER:   snprintf(buf, n, "Show Timer   %s", g_cheat.timer ? "On" : "Off"); return buf;
+    case C_GOTO:    snprintf(buf, n, "Go To Level   %d", g_goto); return buf;
+    case C_SKIP:    return "Skip Level";
+    case C_BACK:    return "Back";
+    }
+    return "";
+}
+static void draw_cheats(int px, int py, int pw, int ph, int row){
+    int y = py + 52;
+    for(int i = 0; i < C_COUNT; i++){
+        char buf[64]; const char *l = citem_label(i, buf, sizeof buf);
+        uint32_t c = !citem_enabled(i) ? 0xFF4A443A : (i == g_csel ? GOLD : CREAM);
+        if(i == g_csel){
+            ui_rect(px + 14, y - 1, pw - 28, row - 1, SEL);
+            for(int k = 0; k < 6; k++) ui_vline(px + 22 + k, y + 4 + k, 12 - 2 * k, GOLD);
+        }
+        ui_text_center(W / 2, y + (row - 20) / 2, l, c);
+        y += row;
+    }
+    const char *h = C_HINT[g_csel];
+    if(g_csel == C_ON && g_cheat.on) h = "ON: THE CHOICES BELOW COUNT";
+    else if(!citem_enabled(g_csel) && g_csel != C_BACK) h = g_cheat.on ? "IN A GAME ONLY" : "TURN CHEAT MODE ON FIRST";
+    if(*h) ui_small_center(W / 2, py + ph - 18, h, GOLD);
+    else ui_small_center(W / 2, py + ph - 18, "UP/DOWN CHOOSE  LEFT/RIGHT CHANGE  ESC BACK", GREY);
+}
+static void cheat_activate(int i, int dir){
+    const char *msg = NULL;
+    int step = dir ? dir : 1;
+    switch(i){
+    case C_ON:      g_cheat.on = !g_cheat.on; msg = g_cheat.on ? "CHEAT MODE ON" : "CHEAT MODE OFF"; break;
+    case C_TIME:  { int old = g_cheat.time; g_cheat.time = (g_cheat.time + step + 4) % 4;
+                    msg = pop_cheat_time_changed(old); break; }
+    case C_ADDTIME: if(!dir) msg = pop_cheat_add_time(); break;
+    case C_HEALTH:  g_cheat.health = (g_cheat.health + step + 4) % 4; break;
+    case C_REFILL:  if(!dir) msg = pop_cheat_refill(); break;
+    case C_GOD:     g_cheat.god = (g_cheat.god + step + 3) % 3; break;
+    case C_FALL:    g_cheat.nofall = !g_cheat.nofall; break;
+    case C_WEAK:    g_cheat.weak = !g_cheat.weak; break;
+    case C_TIMER:   g_cheat.timer = !g_cheat.timer; break;
+    case C_GOTO:    if(dir){ g_goto = (g_goto - 1 + dir + 14) % 14 + 1; break; }
+                    msg = pop_cheat_goto(g_goto); if(msg && !strncmp(msg, "LEVEL", 5)){ g_menu_open = 0; g_page_cheats = 0; } break;
+    case C_SKIP:    if(!dir){ msg = pop_cheat_skip(); if(msg && !strncmp(msg, "LEVEL", 5)){ g_menu_open = 0; g_page_cheats = 0; } } break;
+    case C_BACK:    if(!dir) g_page_cheats = 0; break;
+    }
+    if(i != C_ADDTIME && i != C_REFILL && i != C_GOTO && i != C_SKIP && i != C_BACK) cfg_save();
+    if(msg) pop_toast(msg);
+}
+
 static void draw_menu(void){
     ui_clear();
     ui_rect(0, 0, W, H, SHADE);
     int row = ROW, pw = 300, ph = 52 + row * n_visible() + 26, px = (W - pw) / 2, py = g_view.y + (g_view.h - ph) / 2;
     if(g_page_controls){ ph = 52 + 17 * 14 + 26; py = g_view.y + (g_view.h - ph) / 2; }
+    int crow = (g_view.h - 78) / C_COUNT; if(crow > 20) crow = 20;
+    if(g_page_cheats){ ph = 52 + crow * C_COUNT + 26; py = g_view.y + (g_view.h - ph) / 2; }
     draw_frame(px, py, pw, ph);
     ui_text_center(W / 2, py + 10, "Prince of Persia", GOLD);
     ui_small_center(W / 2, py + 33, "STATIC RECOMPILATION  -  68K MAC TO NATIVE", GREY);
     ui_hline(px + 30, py + 45, pw - 60, GOLD_DIM);
+    if(g_page_cheats){ draw_cheats(px, py, pw, ph, crow); return; }
     if(g_page_controls == 2){                  /* the controller page */
         char rows[13][2][48]; int n = pop_pad_rows(rows, 13);
         const char *name = pop_pad_name();
@@ -411,13 +513,15 @@ static void draw_menu(void){
     else if(g_sel == M_LOOK)
         ui_small_center(W / 2, py + ph - 18, LOOK_HINT[S.look], GOLD);
     else if(g_sel == M_LIGHT)
-        ui_small_center(W / 2, py + ph - 18, lighting_now() == LIGHT_ENHANCED ? "SHADOWS, GLOW, RELIEF ON THE STONES, SPARKS   F3" :
+        ui_small_center(W / 2, py + ph - 18, lighting_now() == LIGHT_ENHANCED ? "EXPERIMENTAL: SHADOWS, GLOW, RELIEF, SPARKS   F3" :
                         lighting_now() ? "WARM, FLICKERING LIGHT FROM THE TORCHES   F3"
                                        : "THE ROOMS AS THE MAC LIT THEM   F3", GOLD);
     else if(g_sel == M_CROP)
         ui_small_center(W / 2, py + ph - 18, S.crop ? "THE EMPTY BLACK ROWS LEFT OUT: A BIGGER PICTURE" : "THE WHOLE MAC SCREEN, BLACK ROWS INCLUDED", GOLD);
     else if(g_sel == M_SIZE)
         ui_small_center(W / 2, py + ph - 18, "F11 OR ALT+ENTER: FULLSCREEN", GOLD);
+    else if(g_sel == M_CHEATS)
+        ui_small_center(W / 2, py + ph - 18, "MORE TIME, HEALTH, GOD MODE, LEVEL SELECT", GOLD);
     else if(pop_pad_menu_hint())             /* a controller in: its quick buttons */
         ui_small_center(W / 2, py + ph - 18, pop_pad_menu_hint(), GREY);
     else
@@ -542,6 +646,7 @@ int plat_open(const char *title, int scale){
     g_start_ms = SDL_GetTicks();
     if(S.fullscreen) apply_window();
     g_menu_open = getenv("POPNOMENU") ? 0 : 1;              /* the start menu */
+    if(getenv("POPCHEATPAGE")){ g_page_cheats = 1; g_csel = atoi(getenv("POPCHEATPAGE")); }   /* screenshots of the Cheats page */
     return (g_tex && g_ui) ? 0 : 1;
 }
 
@@ -759,9 +864,16 @@ static void present_now(void){
     }
     }
     SDL_UpdateTexture(g_tex, NULL, g_px, W * 4);
-    int toast = g_toast[0] && SDL_GetTicks() < g_toast_until, ui = g_menu_open || toast;
+    int toast = g_toast[0] && SDL_GetTicks() < g_toast_until;
+    const char *hud = !g_menu_open ? pop_cheat_hud() : NULL;
+    int ui = g_menu_open || toast || hud;
     if(ui){
         if(g_menu_open) draw_menu(); else ui_clear();
+        if(hud){                            /* cheats on: say so, in the top right corner */
+            int tw = (int)strlen(hud) * 6 + 10, tx = W - tw - 4, ty = g_view.y + 4;
+            ui_rect(tx, ty, tw, 13, 0xB0100C08);
+            ui_small(tx + 5, ty + 3, hud, GOLD);
+        }
         if(toast){
             int tw = (int)strlen(g_toast) * 6 + 24, tx = (W - tw) / 2, ty = g_view.y + 10;
             ui_rect(tx, ty, tw, 20, PANEL);
@@ -826,7 +938,7 @@ static void present_now(void){
             FILE *f = fopen(getenv("POPUISHOT"), "wb");
             if(f){ fprintf(f, "P6\n%d %d\n255\n", W, H);
                 for(int i = 0; i < W * H; i++){
-                    uint32_t g = g_px[i], u = (g_menu_open || toast) ? g_uipx[i] : 0; int a = (int)(u >> 24);
+                    uint32_t g = g_px[i], u = ui ? g_uipx[i] : 0; int a = (int)(u >> 24);
                     for(int k = 16; k >= 0; k -= 8){
                         int cg = (int)((g >> k) & 255), cu = (int)((u >> k) & 255);
                         fputc((cu * a + cg * (255 - a)) / 255, f); }
@@ -863,7 +975,7 @@ static void menu_activate(int i, int dir){
         g_menu_open = 0;
         if(!g_in_game){ g_in_game = 1; pop_inject_menu(1001, 1); }   /* File > New Game */
         break;
-    case M_RESTART: if(g_in_game){ g_menu_open = 0; pop_inject_menu(1003, 7); } break;   /* Game > Restart Level */
+    case M_RESTART: if(g_in_game && pop_in_level()){ g_menu_open = 0; pop_inject_menu(1003, 7); } break;   /* Game > Restart Level */
     case M_SAVE: case M_LOAD:
         if(dir){ g_slot = (g_slot - 1 + dir + 9) % 9 + 1; break; }
         pop_state_request(i == M_SAVE ? 1 : 2, g_slot);
@@ -885,6 +997,9 @@ static void menu_activate(int i, int dir){
     case M_SCAN: S.scanlines = !S.scanlines; cfg_save(); break;
     case M_LIGHT: lighting_next(dir); cfg_save(); break;
     case M_CONTROLS: g_page_controls = pop_pad_count() ? 2 : 1; break;   /* the controller page if one is in */
+    case M_CHEATS: g_page_cheats = 1; g_csel = 0;
+                   if(pop_cheat_level()) g_goto = pop_cheat_level() < 14 ? pop_cheat_level() + 1 : 14;
+                   break;
     case M_QUIT: g_quit = 1; break;
     }
 }
@@ -916,10 +1031,23 @@ int pop_ui_key(const void *ev){
     if(k == SDLK_F5 && g_in_game){ pop_state_request(1, g_slot); g_menu_open = 0; return 1; }
     if(k == SDLK_F9){ pop_state_request(2, g_slot); g_menu_open = 0; return 1; }
     if(!g_menu_open){
-        if(k == SDLK_ESCAPE || k == SDLK_F1){ g_menu_open = 1; g_page_controls = 0; g_sel = 0; present_now(); return 1; }
+        if(k == SDLK_ESCAPE || k == SDLK_F1){ g_menu_open = 1; g_page_controls = 0; g_page_cheats = 0; g_sel = 0; present_now(); return 1; }
         return 0;
     }
     if(e->key.repeat && k != SDLK_UP && k != SDLK_DOWN) return 1;
+    if(g_page_cheats){
+        switch(k){
+        case SDLK_UP:   do g_csel = (g_csel + C_COUNT - 1) % C_COUNT; while(!citem_enabled(g_csel)); break;
+        case SDLK_DOWN: do g_csel = (g_csel + 1) % C_COUNT; while(!citem_enabled(g_csel)); break;
+        case SDLK_LEFT: case SDLK_RIGHT:
+            if(citem_enabled(g_csel) && g_csel != C_ON && g_csel != C_BACK) cheat_activate(g_csel, k == SDLK_LEFT ? -1 : 1);
+            break;
+        case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: if(citem_enabled(g_csel)) cheat_activate(g_csel, 0); break;
+        case SDLK_ESCAPE: case SDLK_F1: g_page_cheats = 0; break;
+        default: break;
+        }
+        present_now(); return 1;
+    }
     if(g_page_controls){
         if(k == SDLK_ESCAPE || k == SDLK_RETURN || k == SDLK_SPACE || k == SDLK_F1) g_page_controls = 0;
         else if(k == SDLK_LEFT || k == SDLK_RIGHT) g_page_controls = 3 - g_page_controls;
@@ -944,6 +1072,8 @@ int pop_ui_key(const void *ev){
  * the frame, and while the menu is open in a game, hold the game here. */
 void pop_frame(void){
     if(g_quit){ plat_shutdown(); exit(0); }
+    pop_cheat_frame();
+    light_fig_publish();                /* the outlines drawn in the frame just finished */
     /* Hold the last whole frame while the game owes itself an update (it has
      * blanked the play area for a new room), for at most three frames. */
     static int held;

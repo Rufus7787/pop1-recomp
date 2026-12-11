@@ -1172,3 +1172,230 @@ The character shadow was cast like a 2D ray from the torch to the edge of
 the light. The wall is behind the figure, so the shadow on it is now the
 figure's capsule moved a short way away from the light (up to 0.4 tile),
 softer the further it moves.
+
+## 2026-12-11 — The Windows exe without Linux
+
+Asked for on GitHub (issue #5): the one-file `PrinceOfPersia.exe` could only
+be made with `tools/cross-windows.sh`, so from Linux or WSL, although the
+README already had MSYS2 for the developer build. CMakeLists.txt refused
+`POP1_STANDALONE` on Windows. Now the same two cmake lines as on Linux make
+it in MSYS2's MINGW64 shell:
+- `WIN32_EXECUTABLE` (no console), `-static` (libgcc, winpthread) and
+  `SDL2::SDL2-static`, which MSYS2's SDL2 package has: no DLLs beside it;
+- `-s`: SDL2's static library carries ~11 MB of debug info (17.6 → 6.2 MB);
+- the icon and version block as cross-windows.sh makes them: make_icon.py
+  at build time, a .rc file, CMake's RC language (windres). make_icon.py
+  needs Pillow (`mingw-w64-x86_64-python-pillow`); without it the exe gets
+  the default icon and cmake says why. Visual Studio is refused with a
+  message (the code is built with GCC everywhere).
+
+Checked: cross-compiled through this CMake path from Linux (MinGW-w64 13,
+SDL2 2.30.10): GUI subsystem, only Windows' own DLLs imported, icon in
+.rsrc. Not run here (Wine broken in the container); to test on Rufus's PC.
+cross-windows.sh stays, for building from Linux.
+
+## 2026-12-11 — Cheats
+
+Dave (issue #5) asked for a cheat mode with more time and health potions,
+so the game can be enjoyed without rushing. Rufus added level select and
+skip level, then "all of it": a Cheats page in the recomp menu (a row on
+the main menu, a page of its own like Controls; the main menu has no room
+for twelve more rows in B&W's 342 lines). Master switch first: with Cheat
+Mode off every wrapper calls straight through and nothing is written.
+
+**The variables**, found in the lifted code by the DOS game's logic
+(PoP 1's source is public; the Mac code follows it closely):
+- `init_game` is CODE 3 `0x10CA`: `move.w #$3c,-$4574(a5)` and
+  `move.w #$2cf,-$4580(a5)`, so rem_min `A5-0x4574` (60) and rem_tick
+  `A5-0x4580` (719, one minute); hitp_beg_lev `A5-0x45BA` (3).
+- the countdown is CODE 4 `0x59B4` (subq on both, as do_timer).
+- `do_delta_hp` is CODE 3 `0x074A`: hitp_curr `A5-0x45B6`, hitp_max
+  `A5-0x45B8`, hitp_delta `A5-0x45B0`; the guard's the next four words.
+- `take_hp` is CODE 3 `0x4702` (count >= hitp_curr: delta = -hitp_curr,
+  return 1). Its callers name the rest: `hurt_by_sword` CODE 3 `0x39C6`
+  (seq 85 stabbed / 74 hit), `fell_out` `0x4BF4` (frame 185), the shadow
+  rule `0x5832` (level 12, flash, take_hp(100)); CODE 4: `land` `0x00B0`
+  (fall_y < 22 soft, < 33 one bottle, else dead), `spiked` `0x01DA`
+  (sound 48, seq 51), `chomped` `0x1776` (sound 46, seq 54),
+  `fell_on_your_head` `0x312E`; `is_spike_harmful` `0x30AA`.
+- Char is the 16-byte record at `A5-0x46BA` (the one the lighting reads):
+  +6 action, +8 fall_y, +11 charid, +12 sword, +13 alive.
+- current_level `A5-0x56F4` (known), next_level `A5-0x45C8`: play_level's
+  loop ends when they differ, and CODE 2 `0x2094` loads next_level.
+- the potion's effect: CODE 3 `0x54B2` (poison: hitp_delta = -1).
+
+**How each works** (`src/cheat.c`): time and health are written at the
+top of each frame (unlimited: rem_tick held at 719; more bottles: hitp_max
+raised and the difference added through hitp_delta, so the game redraws
+them) and in a wrapper after init_game (a new game gets 75/90 minutes and
+the bottles). God mode wraps routines: `hurt_by_sword` for the kid (sword
+drawn: it runs with take_hp shielded, so he reels but loses nothing; not
+drawn, where the game would run him through: action 99 "hurt" back to 1 and
+the call skipped; skipping it alone would leave him "hurt" for good).
+Full adds `is_spike_harmful` -> 0 and `spiked`/`chomped` skipped for the
+kid, fall_y set to 0 before `land` (also No Fall Damage), take_hp shielded
+inside `fell_on_your_head`, and the poison's delta zeroed after the potion.
+Weak guards: take_hp's count becomes 100 for anyone but the kid, the shadow
+and the skeleton. Level jumps write next_level, and `A5-0x459E` = -1 (the
+copy protection counts as solved: a jump to level 2 otherwise plays LEVL 15
+and its alert first).
+
+**Found while testing**: the game writes the minutes left with two digits,
+so 120 minutes showed as "20 MINUTES LEFT". The choices are 60/75/90 and
+Unlimited, and nothing adds past 99.
+
+**Checked** (Linux, headless, colour, scripted keys and pokes):
+- 90 minutes and 10 bottles from a new game; the corner label "CHEATS
+  119:53"; "90 MINUTES LEFT" from the game itself.
+- Go To Level 5 (palace, sword in hand), level 2 past the protection.
+- level 2, run at the first guard: off, 3 -> 0 bottles; Swords Only, a
+  long fight at 3/3; Weak Guards, the guard 3 -> 0 in one blow.
+- level 1, the floor under the start poked away (A5-0x16E2 + tile) for a
+  fall of fall_y 33: off, dead (frame 185); No Fall Damage, a crouched
+  landing (frame 109), standing up, 3/3.
+- raised spikes poked under that landing: off, impaled (frame 177); Full,
+  he lands, stands and runs across them.
+- the menu with its new row fits in B&W and in cropped LC Colour.
+Not checked live: a chopper (a poked one never moves: the game only sets
+up the choppers it finds when a room loads), poison, a falling floor on
+the head, the sword-not-drawn path. They are the same kind of wrapper.
+New knobs: `POPCHEATLOG=1|2`, `POPCHEATPAGE=n`.
+
+### Cheats: two things Rufus found
+
+- **More bottles only showed up at the next level.** The frame loop
+  (CODE 3 `0x1456`) zeroes hitp_delta and guardhp_delta first thing, and
+  cheat.c wrote its delta before that, from the top of the frame: max went
+  up, the bottles were never drawn. Refill Health had the same flaw. Both
+  now go in through a wrapper on `do_delta_hp` (CODE 3 `0x074A`), where the
+  game's own potions put theirs (`0x06B2`: hitp_max+1, then `0x06CA`: delta
+  = max - curr), and the bottles are drawn the same frame. Checked: 3 -> 10
+  bottles the moment the setting changes; poked down to 1, Refill -> 10.
+- **Restart Level on the end screen did nothing.** The game only restarts
+  a level from inside its play loop; the ending isn't one. The menu now
+  knows when a level is being played: `do_delta_hp` runs in every frame of
+  play (checked: every frame once the level runs, none in the story), so
+  Restart Level and the cheats' in-game actions are greyed out otherwise.
+  The corner label only shows in a level too.
+New knob: `POPCHEATSET="on=1@2,health=3@12,refill@15,goto=5@20"`.
+- **The extra bottles stayed when cheats went off.** cheat.c now keeps the
+  game's own count (`g_own_max`: hitp_max or hitp_beg_lev before the first
+  raise, +1 for each life potion through a wrapper on CODE 3 `0x06B2`,
+  reset on a new game). With cheats off or fewer bottles chosen, hitp_max
+  (and hitp_beg_lev) go back down, a full bar is cut to the new size, and
+  `draw_kid_hp(curr, max)` (CODE 3 `0x0584`) is called once to redraw:
+  it clears the bar's rectangle first, so the extra bottles disappear (the
+  game never shrinks the bar itself). Checked: 3 -> 10 -> off 3 -> on 10 ->
+  5 bottles, each on screen at once.
+
+## 2026-12-11 — Enhanced lighting: the shadows on the right people
+
+Rufus's screenshots: facing right, the Prince's shadow on the floor lay
+ahead of his toes, under the torch, with nobody there. Two bugs, both in
+`light_chars` (light.c):
+
+- **The wrong records.** The lighting read A5-0x46BA and A5-0x46A8 as Kid
+  and Guard. The cheats work showed they are Char and Opp: the game's
+  working copies of whoever it is moving (hurt_by_sword reads Char.alive at
+  -0x46AD; the level 12 shadow rule reads Char.alive and Opp.alive at
+  -0x46AD and -0x469B). Kid is A5-0x4696 (play_level checks Kid.sword at
+  -0x468A), Guard A5-0x4684. Dumped during the level 2 fight: at the end of
+  a frame Char and Opp both hold the guard (frame 166, his stance), Kid has
+  the Prince. So in every fight the guard got two shadows and the Prince
+  none; alone in a room, Char happened to be a copy of Kid, which is why it
+  looked right then. With POPGFXDEBUG=1 on a savestate of that fight: before,
+  one blue capsule (the guard); now one on each.
+- **The direction.** x was turned into pixels the same way facing either
+  way, but the sprite hangs from x differently. Measured on the Prince's
+  legs in four frames: facing left the middle is x + 0.18 tile (the old
+  +0.21 was 1-2 px out), facing right x - 0.14 tile (the old was ~22 px, a
+  third of a tile, ahead: the shadow in front of his toes). Checked on a
+  savestate, before and after: the floor shadow now sits under his feet.
+
+Not a bug, the third thing in the screenshots: standing right in front of a
+torch, the flame shows above his turban. The torches are on the back wall
+and the game draws the Prince over them, so his head hides the holder and
+the bottom of the flame, and the top stays visible; Enhanced's glow only
+makes it look as if his head is burning.
+
+New: `POPCHEATLOG=4` prints the four records (Char, Opp, Kid, Guard) every
+frame. How these were checked here: Mesa's llvmpipe under xvfb
+(`SDL_VIDEODRIVER=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run`), savestates made in
+a fast software run and loaded in both builds (scripted keys land at
+different moments when OpenGL runs in software), `POPWINSHOT`.
+
+## 2026-12-11 — Enhanced lighting: shadows in the figures' own shapes
+
+Rufus's video: "the shadow just looked like a block following the prince."
+Frames subtracted from one without him showed almost nothing changing on
+the wall or floor as he passed the torches: the capsule shadow (a soft
+upright bar moved a little away from the light, and only where it did not
+overlap him) was a strip a few pixels wide; and a shadow only took away the
+torch's own light, while most of a lit room's brightness is its ambient.
+And physically: a torch hangs on the back wall, between the wall and the
+Prince, so it can't throw his shadow on that wall at all. It goes on the
+floor, away from the torch and towards us.
+
+**The outlines.** Every sprite goes through one blitter, called through the
+function pointer at A5-0x5C22 (CODE 2 `0x3DC4` in colour):
+draw_shape(set, shape, x, y, flip). Logged during the level 2 fight: set 1
+the torch flames, 6 the room's pieces (the pillar fronts, drawn after the
+figures: that is how he walks "into" a pillar), 0 the swords, 5 the guard,
+2 the Prince (shape 15 standing; also the bottles, 217/218). The shapes are
+read the way the blitter does (A5-0x5A86 offsets, A5-0x5A66 data) and
+decoded with the byte-code from tools/extract_sprites.py. Placement: (0,0)
+at (x - xoff, y - yoff); flip < 0 mirrored, from x + xoff - 1 leftwards
+(the stored shapes face left). The game draws into an offscreen frame
+(0x854404 here; the screen is 0x805680) copied to the screen 40 rows down in
+colour, 25 in LC: fitted against a frame, shape 15 matches with error 0.0
+in both. `light.c`'s wrapper on the blitter draws first, unchanged, then
+marks the pixels in a screen-sized mask (byte 0 the Prince, byte 1 the
+guard; a sword goes with the nearer), swapped at the top of each game frame
+(`light_fig_publish`, from pop_frame). Checked by overlay: the Prince and
+the guard exactly, the guard whole even where a pillar hides him.
+
+**The shadow** (FS_LIGHT, per light, per figure): the floor's top shows as
+a band in front of the feet line (measured 0.2 tile deep); a floor pixel
+there at depth t stands for height h = t * the figure's height (from the
+mask's top row), and the figure point that a light Lh above the floor
+throws there is u = Lx + (x - Lx)(Lh - h)/Lh, read from the mask. Lh is
+at least 1.8 times the figure's height (`T.lift`): the torches hang at
+about head height, which would make every shadow endless. It fades with
+depth and beyond ~2 tiles, needs a floor slab under it (the occluders'
+green), and stays off the figure itself. It takes away the torch's light
+there (`char_shadow`) and, weighted by how strongly that torch reaches the
+spot, part of the ambient too (through the AO output), or it would hardly
+show. The capsule is gone; the dark patch right under the feet stays.
+
+**A bug found on the way**: uploading the mask with a plain glBindTexture
+while unit 1 was active put the mask in place of the occluders for the
+light pass, so the floor test read the Prince. Uploaded on its own unit now.
+
+Checked (Mesa llvmpipe, savestates): standing past the level 1 torches,
+the shadow lies in front of his feet towards the pillar, his shape
+(POPSHDBG=1 draws it black: body and head clear). Not yet seen: moving, a
+real graphics card, the guard's shadow in a fight on solid floor.
+New knob: `POPSHDBG=1`. Tuning in T: `band` 0.21, `lift` 1.8.
+
+## 2026-12-11 — README with screenshots; Enhanced marked experimental
+
+- **Menu**: the lighting choice reads *Enhanced (Exp.)* (the full word
+  overflowed the menu box), and its hint line starts with *EXPERIMENTAL:*.
+  Nothing else changed in the code.
+- **README** rebuilt around pictures, in the spirit of other fan ports:
+  banner, a looping GIF, contents, status (whole game played through),
+  one picture per feature, controls tables, why there's no download,
+  debugging knobs folded away. Enhanced lighting is called experimental,
+  with its two known issues (shadows through pillars; the Prince's shadow
+  floats while climbing/hanging).
+- **docs/images/**: made headless on Linux (xvfb, Mesa llvmpipe for
+  Enhanced) from Rufus's savestates (levels 1-8) with `POPWINSHOT`:
+  `banner.png` (colour title), `three-macs.png` (title + level 1 in B&W,
+  Colour, LC), `looks.png` (a 100x100 close-up at 4x in all seven looks),
+  `lighting.png` (Off / Classic / Enhanced), `menus.png` (menu, Cheats
+  page), `bw-themes.png` (five themes as stripes of one scene), `run.gif`
+  (64 frames at 15 fps, Classic lighting: llvmpipe only manages ~5 fps
+  with Enhanced). The GIF frames came from a throwaway multi-frame
+  capture that is not in the repo.
+
+**Next:** a source release (tag) if Rufus wants one; reply to Dave on #5.

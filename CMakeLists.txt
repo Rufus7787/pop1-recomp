@@ -73,6 +73,7 @@ set(POP1_SOURCES
     src/crt.c
     src/light.c
     src/gfx.c
+    src/cheat.c
     ${MR_RUNTIME}
 )
 if(POP1_SOURCES_ONLY)
@@ -105,11 +106,13 @@ endif()
 # Made from your own disks: for your own use, not for sharing.
 #   cmake -S . -B build-game -DPOP1_STANDALONE=ON -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build-game
-# On Windows the one-file exe comes from tools/cross-windows.sh --standalone.
+# On Windows (MSYS2 MinGW64) the same two lines make game/PrinceOfPersia.exe:
+# one file, no console, SDL2 linked in, the game's own icon. No Linux or WSL
+# needed (tools/cross-windows.sh still works, for building from Linux).
 option(POP1_STANDALONE "Build game/PrinceOfPersia with the game files inside" OFF)
 if(POP1_STANDALONE)
-    if(WIN32)
-        message(FATAL_ERROR "On Windows, build the standalone exe with tools/cross-windows.sh --standalone")
+    if(WIN32 AND NOT MINGW)
+        message(FATAL_ERROR "On Windows, build with MSYS2's MinGW64 compiler (see README), not Visual Studio")
     endif()
     if(NOT EXISTS ${CMAKE_SOURCE_DIR}/work/files/files.txt)
         message(FATAL_ERROR "work/files/ is empty: run `python3 tools/prepare.py` first (see README)")
@@ -127,6 +130,56 @@ if(POP1_STANDALONE)
     set_target_properties(pop1 PROPERTIES
         OUTPUT_NAME PrinceOfPersia
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/game)
+    if(WIN32)
+        # No console window, and everything linked in (SDL2 below, libgcc and
+        # winpthread here), so the exe needs no DLLs next to it.
+        set_target_properties(pop1 PROPERTIES WIN32_EXECUTABLE ON)
+        # -s: SDL2's static library brings ~11 MB of debug info; leave it out.
+        target_link_options(pop1 PRIVATE -static -s)
+        # The game's own Finder icon and a version block, as cross-windows.sh
+        # makes them. make_icon.py needs Pillow; without it the exe simply
+        # gets the default icon.
+        execute_process(COMMAND ${Python3_EXECUTABLE} -c "import PIL"
+            RESULT_VARIABLE POP1_NO_PIL OUTPUT_QUIET ERROR_QUIET)
+        if(POP1_NO_PIL)
+            message(WARNING "Python has no Pillow: PrinceOfPersia.exe gets the default icon "
+                            "(MSYS2: pacman -S mingw-w64-x86_64-python-pillow)")
+        else()
+            enable_language(RC)
+            set(POP1_ICO ${CMAKE_BINARY_DIR}/pop1.ico)
+            add_custom_command(OUTPUT ${POP1_ICO}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/make_icon.py
+                        ${CMAKE_SOURCE_DIR}/work/app/rsrc ${POP1_ICO}
+                DEPENDS ${CMAKE_SOURCE_DIR}/tools/make_icon.py
+                COMMENT "Making the icon from the game's resources")
+            file(WRITE ${CMAKE_BINARY_DIR}/pop1.rc [=[
+1 ICON "pop1.ico"
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Prince of Persia (Macintosh, 1992) - static recompilation"
+      VALUE "ProductName", "pop1-recomp"
+      VALUE "FileVersion", "0.1"
+      VALUE "ProductVersion", "0.1"
+      VALUE "Comments", "Unofficial fan project. Game (c) 1992 Jordan Mechner / Broderbund."
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+]=])
+            set_source_files_properties(${CMAKE_BINARY_DIR}/pop1.rc PROPERTIES
+                OBJECT_DEPENDS ${POP1_ICO})
+            target_sources(pop1 PRIVATE ${CMAKE_BINARY_DIR}/pop1.rc)
+        endif()
+    endif()
 endif()
 
 option(POP1_LOOPGUARD "Count backward branches (MRMAXLOOPS) to find spins" OFF)
@@ -135,7 +188,9 @@ if(POP1_LOOPGUARD)
 endif()
 
 find_package(SDL2 QUIET)
-if(SDL2_FOUND)
+if(SDL2_FOUND AND WIN32 AND POP1_STANDALONE AND TARGET SDL2::SDL2-static)
+    target_link_libraries(pop1 PRIVATE SDL2::SDL2-static)   # one exe, no SDL2.dll
+elseif(SDL2_FOUND)
     target_link_libraries(pop1 PRIVATE SDL2::SDL2)
 else()
     find_package(PkgConfig REQUIRED)

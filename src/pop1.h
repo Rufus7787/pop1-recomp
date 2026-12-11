@@ -110,6 +110,22 @@ const char *pop_work_dir(void);
 
 /* macrecomp's own trap dispatcher and time slice, renamed at compile time
  * (see CMakeLists.txt) so this game can sit in front of them. */
+/* cheat.c: the Cheats page. Off unless g_cheat.on; settings in pop1.cfg.
+ * time: 0 60 min, 1 75, 2 90, 3 unlimited; health: 0 normal, 1 5 bottles,
+ * 2 7, 3 10; god: 0 off, 1 swords only, 2 full. */
+typedef struct { int on, time, health, god, nofall, weak, timer; } PopCheats;
+extern PopCheats g_cheat;
+void pop_cheat_init(void);
+void pop_cheat_frame(void);
+const char *pop_cheat_time_changed(int old);
+const char *pop_cheat_add_time(void);
+const char *pop_cheat_refill(void);
+const char *pop_cheat_goto(int level);
+const char *pop_cheat_skip(void);
+int pop_cheat_level(void);
+int pop_in_level(void);       /* a level is being played (not the story, the end) */
+const char *pop_cheat_hud(void);
+
 void mr_toolbox_trap(uint16_t word);
 void mr_core_time_slice(void);
 

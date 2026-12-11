@@ -1376,3 +1376,26 @@ the shadow lies in front of his feet towards the pillar, his shape
 (POPSHDBG=1 draws it black: body and head clear). Not yet seen: moving, a
 real graphics card, the guard's shadow in a fight on solid floor.
 New knob: `POPSHDBG=1`. Tuning in T: `band` 0.21, `lift` 1.8.
+
+## 2026-12-11 — README with screenshots; Enhanced marked experimental
+
+- **Menu**: the lighting choice reads *Enhanced (Exp.)* (the full word
+  overflowed the menu box), and its hint line starts with *EXPERIMENTAL:*.
+  Nothing else changed in the code.
+- **README** rebuilt around pictures, in the spirit of other fan ports:
+  banner, a looping GIF, contents, status (whole game played through),
+  one picture per feature, controls tables, why there's no download,
+  debugging knobs folded away. Enhanced lighting is called experimental,
+  with its two known issues (shadows through pillars; the Prince's shadow
+  floats while climbing/hanging).
+- **docs/images/**: made headless on Linux (xvfb, Mesa llvmpipe for
+  Enhanced) from Rufus's savestates (levels 1-8) with `POPWINSHOT`:
+  `banner.png` (colour title), `three-macs.png` (title + level 1 in B&W,
+  Colour, LC), `looks.png` (a 100x100 close-up at 4x in all seven looks),
+  `lighting.png` (Off / Classic / Enhanced), `menus.png` (menu, Cheats
+  page), `bw-themes.png` (five themes as stripes of one scene), `run.gif`
+  (64 frames at 15 fps, Classic lighting: llvmpipe only manages ~5 fps
+  with Enhanced). The GIF frames came from a throwaway multi-frame
+  capture that is not in the repo.
+
+**Next:** a source release (tag) if Rufus wants one; reply to Dave on #5.

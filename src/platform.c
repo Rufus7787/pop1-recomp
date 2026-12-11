@@ -82,7 +82,7 @@ static struct { int theme, win, fullscreen, scanlines, sound, music, graphics, l
  * enhanced lighting existed (Enhanced is then not offered). fx: the parts of
  * Enhanced, each on or off in pop1.cfg. */
 enum { LIGHT_OFF, LIGHT_CLASSIC, LIGHT_ENHANCED };
-static const char *LIGHTS[] = { "Off", "Classic", "Enhanced" };
+static const char *LIGHTS[] = { "Off", "Classic", "Enhanced (Exp.)" };
 static int g_gpu = 1;
 static int g_gl_failed;                    /* the OpenGL renderer or its shaders could not be had */
 static GfxOpts g_fx = { 1, 1, 1, 1, 1, 1 };
@@ -513,7 +513,7 @@ static void draw_menu(void){
     else if(g_sel == M_LOOK)
         ui_small_center(W / 2, py + ph - 18, LOOK_HINT[S.look], GOLD);
     else if(g_sel == M_LIGHT)
-        ui_small_center(W / 2, py + ph - 18, lighting_now() == LIGHT_ENHANCED ? "SHADOWS, GLOW, RELIEF ON THE STONES, SPARKS   F3" :
+        ui_small_center(W / 2, py + ph - 18, lighting_now() == LIGHT_ENHANCED ? "EXPERIMENTAL: SHADOWS, GLOW, RELIEF, SPARKS   F3" :
                         lighting_now() ? "WARM, FLICKERING LIGHT FROM THE TORCHES   F3"
                                        : "THE ROOMS AS THE MAC LIT THEM   F3", GOLD);
     else if(g_sel == M_CROP)

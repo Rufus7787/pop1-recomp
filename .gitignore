@@ -52,3 +52,5 @@ controller.cfg
 pop1.log
 saves/
 *.state
+# temporary transfer folder (holds game files: never commit)
+_xfer/

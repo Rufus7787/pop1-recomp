@@ -42,6 +42,7 @@ src/             hand-written glue for this game
   crt.c          the CRT Monitor and CRT TV looks (GPU blend layers)
   light.c        torch lighting, Classic (reads the room from the game's memory, GPU blend layers)
   gfx.c          torch lighting, Enhanced (OpenGL shaders: shadows, glow, relief, sparks and dust)
+  cheat.c        the Cheats page: time, health, god mode, level select (the game's variables and routines)
 tools/
   prepare.py     images -> work/ + src/gen/ (also decodes the music driver)
   lift.py        macrecomp's lift68k.py plus a few forms it lacks (incl. 68020 scaled index)
@@ -82,12 +83,15 @@ a C compiler and SDL2.
 *MINGW64* shell:
 
 ```sh
-pacman -S git mingw-w64-x86_64-{gcc,cmake,ninja,SDL2,python,python-pip,python-capstone}
+pacman -S git mingw-w64-x86_64-{gcc,cmake,ninja,SDL2,python,python-pip,python-capstone,python-pillow}
 pip install --break-system-packages machfs macresources
 ```
 
 (capstone comes from pacman there. The pip option sounds worse than it is:
-MSYS2 asks for it whenever pip installs outside a virtual environment.)
+MSYS2 asks for it whenever pip installs outside a virtual environment.
+Pillow is only for the game's icon on the exe.) That's all Windows needs:
+no Linux or WSL. The one-file game is built in the same shell, see
+*Playing* below.
 
 **Debian/Ubuntu** (also inside WSL on Windows):
 
@@ -113,9 +117,17 @@ cmake --build build
 
 ## Playing
 
-On Windows, double-click **`game\PrinceOfPersia.exe`** (or `Play.cmd`): one
-file, no install. It carries your game files inside (built from your own
-disks with `tools/cross-windows.sh --standalone`; keep it for yourself, don't
+On **Windows**, build the one-file game in the MSYS2 *MINGW64* shell, after
+`tools/prepare.py`:
+
+```sh
+cmake -S . -B build-game -G Ninja -DPOP1_STANDALONE=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-game
+```
+
+Then double-click **`game\PrinceOfPersia.exe`** (or `Play.cmd`): one
+file, no install, no DLLs next to it, the game's own icon. It carries your
+game files inside (built from your own disks; keep it for yourself, don't
 share it). The `game` folder is **portable**: everything the game writes
 stays in it, so it can be copied or moved as a whole:
 
@@ -130,7 +142,7 @@ game\
 
 (Only if that folder is read-only does it use
 `%APPDATA%\pop1-recomp\PrinceOfPersia\` instead.)
-The developer build (`tools/cross-windows.sh` without `--standalone`) is
+The developer build (`cmake -S . -B build` as under *Building*) is
 `build\pop1.exe` with a console, reading `work\files\`.
 
 On **Linux**, build the one-file game after `tools/prepare.py`:
@@ -173,7 +185,7 @@ or **F1** brings the menu back at any time and pauses the game: resume,
 restart the level, save/load state, sound effects and music on/off,
 graphics, look, lighting (colour only), display theme (black-and-white only:
 Macintosh, Amber, Phosphor, Parchment, Midnight), size, crop borders (colour only),
-scanlines, the controls, quit.
+scanlines, the controls, cheats, quit.
 **F11** or **Alt+Enter** toggles fullscreen, **F2** (Shift+F2) switches
 to the next (previous) look while you play, **F3** steps through the
 lighting (Off, Classic, Enhanced). Settings are kept in
@@ -203,7 +215,8 @@ further, with shaders on the graphics card:
 
 - the torches really light the room: the light falls off with distance,
   is stopped by walls, floors and pillars, and the Prince and the guards
-  throw shadows;
+  throw shadows: their own shapes, frame by frame, on the floor in front
+  of them, stretched away from each torch;
 - relief: the light rakes across the stones, from the picture's own shading
   (no art is redrawn);
 - the flames glow (HDR bloom), the black background shows as a faintly lit
@@ -241,6 +254,36 @@ screen are offered. The window can also be resized by dragging.
 - **LC Colour**: the Macintosh LC version, 256 colours, 512x384,
   `Persia(LC)` from disk 3.
 - **B&W**: the original black-and-white version, 512x342, `Persia(BW)`.
+
+**Cheats** (menu, *Cheats*; asked for in issue #5): a page of its own, with
+**Cheat Mode** at the top. While that is *Off* (the default) none of the
+rest does anything and the game is exactly the original. With it *On*:
+
+- **Time Limit**: 60 (the game's own), 75 or 90 minutes, or *Unlimited*
+  (the clock stops). At most 99: the game writes the minutes left with two
+  digits. **Add 15 Minutes** adds them on the spot (in a game).
+- **Health**: *Normal*, 5, 7 or 10 bottles; the new ones come full.
+  Fewer, or cheat mode off, and you're back to the game's own bottles (3,
+  plus any life potions you drank). **Refill Health** fills them all (in a game).
+- **God Mode**: *Swords Only*: a guard's sword can't hurt you (you still
+  reel from a blow, but lose nothing). *Full*: nothing can: spikes,
+  choppers, falls, falling floors and poison too. Two things still count,
+  on purpose: falling out of the bottom of a level, and the level 12 rule
+  that killing your shadow kills you.
+- **No Fall Damage**: every fall lands softly.
+- **Weak Guards**: one hit kills a guard (not the skeleton, who can't die,
+  nor your shadow).
+- **Show Timer**: the time left in the top right corner.
+- **Go To Level** (left/right picks 1-14, Enter goes) and **Skip Level**:
+  the game's own way to the next level, so you have the sword from level 2
+  on. Both skip the copy-protection level.
+
+While cheat mode is on, a small **CHEATS** label sits in the top right
+corner (with the clock, if *Show Timer* is on), so a screenshot or a
+savestate never passes for a straight run. The choices are kept in
+`pop1.cfg`. Nothing in the game's code is changed: the cheats write the
+game's own variables (time, health, level) or step in front of a few of its
+routines (taking damage, landing, spikes, choppers); see `src/cheat.c`.
 
 **Savestates**: **F5** saves, **F9** loads, in the slot chosen in the menu
 (*Save State* / *Load State*, left/right picks slot 1-9; the menu shows when a
@@ -284,8 +327,8 @@ The controller rumbles when the Prince gets hurt, lands hard, hits spikes or
 a slicer, and lightly for landings, crashing floors, slamming doors and sword
 blows. A `gamecontrollerdb.txt` next to it adds controllers SDL doesn't know.
 
-To build the Windows executables on Linux: `tools/cross-windows.sh
-[--standalone] <SDL2 MinGW folder>` (see the script).
+To build the Windows executables on Linux instead (cross-compiling):
+`tools/cross-windows.sh [--standalone] <SDL2 MinGW folder>` (see the script).
 
 Debugging knobs (environment variables): `POPMODE=bw|colour|lc` (graphics
 mode, overrides `pop1.cfg`), `POPNOMENU=1` (no start menu), `POPTRACE=n`
@@ -300,7 +343,10 @@ virtual controller, button names as in `controller.cfg`), `POPPADSND=1`
 at a time; this one starts at the copy-protection level), `POPUPD=1`,
 `POPHEAPSTAT=1`, `POPWINSHOT=out.ppm` + `POPWINSHOTAT=s` (the final
 window picture at a time), `POPWAV=out.wav` (record audio), `POPSOUND=1`,
-`POPNOAUDIO=1`, and macrecomp's own `MRTRACE`, `MRTRAPS`, `MRSHOT`,
+`POPNOAUDIO=1`, `POPCHEATLOG=1` (time, health and level every half
+second; `=2`: the kid every frame; `=4`: the four character records), `POPSHDBG=1` (the figures' shadows drawn black), `POPCHEATPAGE=n` (open on the Cheats
+page, row n), `POPCHEATSET="on=1@2,health=3@12,refill@15,goto=5@20"`
+(change cheats at a time), and macrecomp's own `MRTRACE`, `MRTRAPS`, `MRSHOT`,
 `MRWATCHADDR`.
 For headless runs: `SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software`.
 

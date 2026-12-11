@@ -10,6 +10,7 @@
 #include "macrecomp/m68k.h"
 #include "macrecomp/toolbox.h"
 #include "pop1.h"
+#include "light.h"
 #include "mr/state_io.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -593,6 +594,8 @@ void pop_init(void){
     pop_cqd_init(pop_graphics_mode());
     m68k_register(pop_seg_base(2) + 0x4dda, 0, mdrv_unpack);
     m68k_register(pop_seg_base(2) + 0x2a5a, 0, play_sound_hook);
+    light_fig_init();                       /* the figures' outlines, for their shadows (light.c) */
+    pop_cheat_init();                       /* the Cheats page's wrappers (cheat.c) */
 
     /* A real Mac's VBL queue is never empty: the system's own tasks (the
      * cursor, the disk-insert poll) are already in it. The music driver

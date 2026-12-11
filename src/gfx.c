@@ -21,7 +21,10 @@
  *     the faces of blocks near a torch are lit and those behind are not),
  *     and relief: a normal from the picture's own brightness, so the light
  *     rakes across the stones. The Prince and the guard throw shadows too:
- *     each is a soft upright capsule where the game says they stand. A
+ *     their own outlines (caught from the game's sprite blitter, light.c),
+ *     laid on the floor in front of them and stretched away from each
+ *     torch; and where they stand in a torch's shadow, the room's own light
+ *     there is dimmed too, or the shadow would hardly show. A
  *     second output is the light hanging in the air round a flame, shadowed
  *     the same way, and how much open space is darkened by stone close by
  *     (corners, under ledges);
@@ -39,7 +42,8 @@
  * lands and sparks with a flash where swords meet; a loose floor that drops
  * out of the room's tiles leaves dust, and more where it lands.
  *
- * POPGFXDEBUG=1 tints the occluders and the characters' capsules.
+ * POPGFXDEBUG=1 tints the occluders and where the characters stand;
+ * POPSHDBG=1 draws the characters' shadows black.
  * POPGFXTEST=puff@6 (or clash@6) sets that effect off at the Prince.
  *
  * Everything to tune is in T below. */
@@ -70,6 +74,8 @@ static const struct {
     float flicker;          /* +- of a torch's strength */
     float char_shadow;      /* how dark the Prince's and the guard's shadows are (0-1) */
     float contact;          /* the dark patch under their feet (0-1) */
+    float band;             /* how deep the floor their shadows lie on looks, in tiles */
+    float lift;             /* for their shadows a torch is at least this many times their height up (shorter shadows) */
     float ao;               /* how much darker open space gets in corners, next to stone (0-1) */
 } T = {
     { 0.46f, 0.50f, 0.66f },
@@ -88,6 +94,7 @@ static const struct {
     0.11f,
     0.80f,
     0.38f,
+    0.21f, 1.8f,
     0.55f,
 };
 
@@ -204,21 +211,21 @@ static const char *VS =
 static const char *FS_LIGHT =
 "#version 120\n"
 "#define MAXL 12\n"
-"uniform sampler2D uFrame, uOcc;\n"
+"uniform sampler2D uFrame, uOcc, uFig;\n"
 "uniform vec2 uSize;\n"
 "uniform int uN;\n"
 "uniform vec4 uLpos[MAXL];\n"      /* x, y, reach, strength */
 "uniform vec4 uLcol[MAXL];\n"      /* rgb, kind */
-"uniform float uRelief, uShadow, uPen, uLz, uStatusY, uAir, uTileW, uCharK, uAO;\n"
+"uniform float uRelief, uShadow, uPen, uLz, uStatusY, uAir, uTileW, uCharK, uAO, uBand, uLift, uDbg;\n"
 "uniform int uNC;\n"
-"uniform vec4 uChar[2];\n"        /* x, feet y, height, half width */
+"uniform vec4 uChar[2];\n"        /* x, feet y, height, which outline (0 the Prince, 1 the guard) */
 "float segd(vec2 p, vec2 a, vec2 b){ vec2 ab = b - a; float t = clamp(dot(p - a, ab) / max(dot(ab, ab), 0.0001), 0.0, 1.0); return length(p - a - ab * t); }\n"
 "varying vec2 vUV;\n"
 "float luma(vec2 p){ return dot(texture2D(uFrame, p / uSize).rgb, vec3(0.299, 0.587, 0.114)); }\n"
 "float hash(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
 "void main(){\n"
 "  vec2 p = vUV * uSize;\n"
-"  vec3 surf = vec3(0.0), air = vec3(0.0); float zone = 0.0, ao = 1.0;\n"
+"  vec3 surf = vec3(0.0), air = vec3(0.0); float zone = 0.0, ao = 1.0, figsh = 0.0;\n"
 "  if(p.y < uStatusY + 4.0){\n"
 "    float hx = luma(p + vec2(1.0, 0.0)) - luma(p - vec2(1.0, 0.0));\n"
 "    float hy = luma(p + vec2(0.0, 1.0)) - luma(p - vec2(0.0, 1.0));\n"
@@ -246,19 +253,36 @@ static const char *FS_LIGHT =
 "          od += (o.r + 3.0 * o.g) * sl;\n"
 "        }\n"
 "        float sh = mix(1.0, exp(-od / uPen), uShadow);\n"
+/* The Prince's and the guard's shadows: their own outlines (uFig, caught
+ * from the game's blitter) laid on the floor. A torch hangs on the back wall,
+ * between the wall and the figure, so the figure's shadow falls on the floor,
+ * away from it and towards us. The floor's top shows as a band in front of
+ * the feet line (measured: about 0.2 tile deep); going down the band is
+ * going up the figure, flattened. A point at height h on
+ * the figure lands, from a light Lh above the floor, at
+ * Lx + (u - Lx) Lh / (Lh - h): read backwards, for this floor pixel, which u
+ * on the figure casts here. The higher, the further it stretches: a torch at
+ * head height throws a long shadow. Only where there is floor below. */
 "        for(int c = 0; c < 2; c++){\n"
 "          if(c >= uNC) break;\n"
-"          float hw = uChar[c].w;\n"
-"          vec2 a = vec2(uChar[c].x, uChar[c].y - hw), b = vec2(uChar[c].x, uChar[c].y - uChar[c].z + hw);\n"
-/* the wall is a little behind the figure: its shadow there is the figure
- * moved away from the light, a short way, softer the further it falls */
-"          vec2 away = (a + b) * 0.5 - uLpos[i].xy; float al = length(away);\n"
-"          float shift = min(al * 0.30, uTileW * 0.40);\n"
-"          vec2 off = away / max(al, 0.001) * shift;\n"
-"          float soft = hw * (0.7 + shift / (uTileW * 0.4));\n"
-"          float s = smoothstep(hw * 0.4, hw * 0.4 + soft, segd(p, a + off, b + off));\n"
-"          s = mix(1.0, s, smoothstep(hw * 0.9, hw * 1.6, segd(p, a, b)));\n"   /* not on the figure itself */
-"          sh *= mix(1.0, s, uCharK * uShadow);\n"
+"          vec4 F = uChar[c];\n"
+"          float Lh = max(F.y - uLpos[i].y, F.z * uLift), band = uTileW * uBand;\n"
+"          float t = (p.y - F.y + 1.0) / band;\n"
+"          if(t < 0.0 || t > 1.0 || Lh < 6.0) continue;\n"
+"          float h = t * F.z;\n"
+"          if(h > Lh * 0.96) continue;\n"
+"          float u = uLpos[i].x + (p.x - uLpos[i].x) * (Lh - h) / Lh;\n"
+"          vec4 fm = texture2D(uFig, vec2(u, F.y - h) / uSize);\n"
+"          float m = F.w < 0.5 ? fm.r : fm.a;\n"
+"          float fs = uTileW * 0.09;\n"
+"          float fy = max(max(texture2D(uOcc, vec2(p.x, F.y + fs) / uSize).g, texture2D(uOcc, vec2(p.x, F.y + 2.0 * fs) / uSize).g),\n"
+"                         max(texture2D(uOcc, vec2(p.x, F.y + 3.0 * fs) / uSize).g, texture2D(uOcc, vec2(p.x, F.y + 4.0 * fs) / uSize).g));\n"
+"          float floor_ = smoothstep(0.1, 0.4, fy);\n"
+"          float fade = (1.0 - 0.5 * t) * (1.0 - smoothstep(uTileW * 1.0, uTileW * 2.6, abs(p.x - F.x)));\n"
+"          vec4 own = texture2D(uFig, p / uSize);\n"
+"          float k = m * fade * floor_ * uShadow * (1.0 - (F.w < 0.5 ? own.r : own.a));\n"
+"          sh *= 1.0 - uCharK * k;\n"
+"          figsh = max(figsh, k * clamp(att * uLpos[i].w * 2.5, 0.0, 1.0));\n"
 "        }\n"
 "        vec3 l3 = normalize(vec3(d, uLz));\n"
 "        float nl = clamp(dot(n, l3) / l3.z, 0.0, 1.4);\n"
@@ -272,6 +296,7 @@ static const char *FS_LIGHT =
 "        }\n"
 "      }\n"
 "    }\n"
+"    ao *= 1.0 - (uDbg > 0.5 ? 1.0 : uCharK * 0.85) * figsh;\n"
 "    surf /= 1.0 + 0.9 * max(surf.r, max(surf.g, surf.b));\n"   /* close to a flame the light levels off */
 "    float st = 1.0 - smoothstep(uStatusY - 1.0, uStatusY + 3.0, p.y);\n"
 "    surf *= st; air *= st; zone *= st; ao = mix(1.0, ao, st);\n"
@@ -409,7 +434,7 @@ static const char *FS_FINAL =
 "    vec4 o = texture2D(uOcc, vUV); c = mix(c, vec3(1.0, 0.0, 0.0), 0.35 * o.r); c = mix(c, vec3(0.0, 1.0, 0.0), 0.5 * o.g);\n"
 "    for(int i = 0; i < 2; i++){ if(i >= uNC) break;\n"
 "      vec2 q = p - vec2(uChar[i].x, uChar[i].y - uChar[i].z * 0.5);\n"
-"      if(abs(q.x) < uChar[i].w && abs(q.y) < uChar[i].z * 0.5) c = mix(c, vec3(0.2, 0.4, 1.0), 0.5); }\n"
+"      if(abs(q.x) < uTileW * 0.17 && abs(q.y) < uChar[i].z * 0.5) c = mix(c, vec3(0.2, 0.4, 1.0), 0.5); }\n"
 "  }\n"
 "  gl_FragColor = vec4(c, 1.0);\n"
 "}\n";
@@ -424,7 +449,7 @@ static const char *FS_PART =
 static struct {
     int tried, ok;
     GLuint pLight, pSrc, pDown, pUp, pFinal, pPart;
-    GLuint tFrame, tOcc, tLight, tAir, tSrc, tBloom[NB], tCopy[2];
+    GLuint tFrame, tOcc, tLight, tAir, tSrc, tFig, tBloom[NB], tCopy[2];
     GLuint fLight, fSrc, fBloom[NB];
     int w, h, cw[2], ch[2];
     int bw[NB], bh[NB];
@@ -542,12 +567,12 @@ static void restore(const Saved *s){
 }
 
 static void free_targets(void){
-    GLuint t[] = { X.tFrame, X.tOcc, X.tLight, X.tAir, X.tSrc };
+    GLuint t[] = { X.tFrame, X.tOcc, X.tLight, X.tAir, X.tSrc, X.tFig };
     for(unsigned i = 0; i < sizeof t / sizeof *t; i++) if(t[i]) qglDeleteTextures(1, &t[i]);
     for(int i = 0; i < NB; i++){ if(X.tBloom[i]) qglDeleteTextures(1, &X.tBloom[i]); if(X.fBloom[i]) qglDeleteFramebuffers(1, &X.fBloom[i]); }
     if(X.fLight) qglDeleteFramebuffers(1, &X.fLight);
     if(X.fSrc) qglDeleteFramebuffers(1, &X.fSrc);
-    X.tFrame = X.tOcc = X.tLight = X.tAir = X.tSrc = X.fLight = X.fSrc = 0;
+    X.tFrame = X.tOcc = X.tLight = X.tAir = X.tSrc = X.tFig = X.fLight = X.fSrc = 0;
     memset(X.tBloom, 0, sizeof X.tBloom); memset(X.fBloom, 0, sizeof X.fBloom);
     X.w = X.h = 0;
 }
@@ -560,6 +585,7 @@ static int make_targets(int w, int h){
     X.tLight = texture(w, h, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_LINEAR);
     X.tAir   = texture(w, h, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_LINEAR);
     X.tSrc   = texture(w, h, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_LINEAR);
+    X.tFig   = texture(w, h, GL_LUMINANCE8_ALPHA8, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, GL_LINEAR);
     X.fLight = fbo(X.tLight, X.tAir);
     X.fSrc   = fbo(X.tSrc, 0);
     int ok = X.fLight && X.fSrc;
@@ -924,9 +950,19 @@ int gfx_frame(SDL_Renderer *ren, const uint32_t *frame, int w, int h, const GfxO
     qglUniform1f(U(X.pLight, "uPen"), T.pen * tw / 64); qglUniform1f(U(X.pLight, "uLz"), T.lz * tw / 64);
     qglUniform1f(U(X.pLight, "uStatusY"), g_status_y); qglUniform1f(U(X.pLight, "uAir"), T.air);
     qglUniform1f(U(X.pLight, "uTileW"), tw);
-    {   float ch[8]; int nc = 0;
-        for(int i = 0; i < 2; i++) if(g_ch[i].there && g_ch[i].h > 0){
-            ch[nc * 4] = g_ch[i].x; ch[nc * 4 + 1] = g_ch[i].y; ch[nc * 4 + 2] = g_ch[i].h; ch[nc * 4 + 3] = g_chw; nc++; }
+    {   float ch[8]; int nc = 0, fw, fh, top[2];
+        const uint8_t *fig = light_fig_mask(&fw, &fh, top);
+        if(fig && fw == w && fh == h){              /* the figures' outlines, for their shadows */
+            bind(2, X.tFig);                        /* its own unit: unit 1 holds the occluders */
+            qglPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            qglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, fig);
+            qglPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            for(int i = 0; i < 2; i++) if(g_ch[i].there && top[i] < h && g_ch[i].y > top[i]){
+                ch[nc * 4] = g_ch[i].x; ch[nc * 4 + 1] = g_ch[i].y; ch[nc * 4 + 2] = g_ch[i].y - top[i]; ch[nc * 4 + 3] = (float)i; nc++; }
+        }
+        bind(2, X.tFig); qglUniform1i(U(X.pLight, "uFig"), 2);
+        qglUniform1f(U(X.pLight, "uBand"), T.band); qglUniform1f(U(X.pLight, "uLift"), T.lift);
+        qglUniform1f(U(X.pLight, "uDbg"), getenv("POPSHDBG") ? 1.0f : 0.0f);   /* the figures' shadows in black */
         qglUniform1i(U(X.pLight, "uNC"), nc);
         if(nc) qglUniform4fv(U(X.pLight, "uChar"), nc, ch);
         qglUniform1f(U(X.pLight, "uCharK"), T.char_shadow);

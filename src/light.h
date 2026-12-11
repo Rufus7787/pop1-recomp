@@ -36,5 +36,13 @@ int light_room(unsigned char tiles[40], float *tile_w, float *top, float *row_h)
  * `there`). */
 typedef struct { int there, grounded, frame; float x, y, h; } LightChar;
 void light_chars(LightChar out[2]);
+/* The figures' own outlines, caught from the game's sprite blitter: a mask
+ * of the screen, 2 bytes a pixel (the Prince, the guard; 255 = drawn), as of
+ * the last whole frame, and the topmost row of each (h if not drawn).
+ * NULL until a frame was drawn. light_fig_init registers the wrapper (once,
+ * from pop_init); light_fig_publish is called at the top of each game frame. */
+void light_fig_init(void);
+void light_fig_publish(void);
+const uint8_t *light_fig_mask(int *w, int *h, int top[2]);
 
 #endif

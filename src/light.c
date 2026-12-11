@@ -34,6 +34,7 @@
  * All the strengths are in TUNE below. */
 #include "light.h"
 #include "macrecomp/m68k.h"
+#include "pop1.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -363,26 +364,31 @@ int light_room(unsigned char tiles[40], float *tile_w, float *top, float *row_h)
     return g_level * 100 + g_room;
 }
 
-/* The game's two characters. Each is the 16-byte record every PoP has, here
- * 18 bytes apart: Kid at A5-0x46BA, Guard at A5-0x46A8 (found by watching
- * memory while the Prince walks; frame numbers are the DOS game's). Bytes:
- * 0 frame, 1 x, 2 y, 3 direction, 4 column, 5 row, 6 action, 9 room,
- * 13 alive (0xFF = alive). x is in the game's own units (14 to a tile, 58 at
- * the left edge), y the floor line of 200 (55, 118, 181). */
+/* The game's two characters. Each is the 16-byte record every PoP has, 18
+ * bytes apart: Kid at A5-0x4696, Guard at A5-0x4684. (A5-0x46BA and
+ * A5-0x46A8 are Char and Opp, the working copies of whoever the game is
+ * moving: at the end of a frame with a guard, both hold the guard. They were
+ * used here until 2026-12-11; see DEV-LOG.) Frame numbers are the DOS
+ * game's. Bytes: 0 frame, 1 x, 2 y, 3 direction (0 right, -1 left),
+ * 4 column, 5 row, 6 action, 9 room, 13 alive (0xFF = alive). x is in the
+ * game's own units (14 to a tile, 58 at the left edge), y the floor line
+ * of 200 (55, 118, 181). The sprite hangs from x differently by direction:
+ * measured on the Prince's legs, facing left the middle is x + 0.18 tile,
+ * facing right x - 0.14 tile. */
 void light_chars(LightChar out[2]){
-    static const uint32_t at[2] = { 0x46BA, 0x46A8 };
+    static const uint32_t at[2] = { 0x4696, 0x4684 };
     out[0].there = out[1].there = 0;
     if(!g_geo || !light_visible() || g_room < 1) return;
     uint32_t a5 = m68k_r32(0x904);
     const Geo *G = g_geo;
     for(int i = 0; i < 2; i++){
         uint32_t c = a5 - at[i];
-        int frame = m68k_r8(c), x = m68k_r8(c + 1), y = m68k_r8(c + 2), action = m68k_r8(c + 6),
+        int frame = m68k_r8(c), x = m68k_r8(c + 1), y = m68k_r8(c + 2), dir = (int8_t)m68k_r8(c + 3), action = m68k_r8(c + 6),
             room = m68k_r8(c + 9), alive = (int8_t)m68k_r8(c + 13);
         if(!frame || room != g_room) continue;
         LightChar *o = &out[i];
         o->there = 1; o->frame = frame;
-        o->x = (float)((x - 58) * G->tile_w / 14.0 + G->tile_w * 0.21);
+        o->x = (float)((x - 58) * G->tile_w / 14.0 + G->tile_w * (dir < 0 ? 0.18 : -0.14));
         o->y = (float)(G->top + y * G->row_h / 63.0);
         o->grounded = action == 0 || action == 1 || action == 5 || action == 7;
         double h = 82;                                    /* standing, of 126 a row */
@@ -390,6 +396,107 @@ void light_chars(LightChar out[2]){
         if(alive >= 0 || frame == 185) h = 0;             /* dead on the floor */
         o->h = (float)(h * G->row_h / 126.0);
     }
+}
+
+/* ---- the figures' own outlines (for their shadows) ----
+ * The game draws every sprite with one blitter, through the function
+ * pointer at A5-0x5C22; in colour that is CODE 2 0x3DC4,
+ * draw_shape(set, shape, x, y, flip). Sets are slots in the game's table of
+ * loaded sprite sets (A5-0x5A86 shape offsets, A5-0x5A66 shape data, one
+ * handle per slot): 2 is the Prince (with his health bottles, 217 and 218),
+ * 5 the guard of the level, 0 the swords. A shape is 4 words (width,
+ * height, x offset, y offset) and a byte-code (tools/extract_sprites.py);
+ * its pixel (0,0) goes at (x - xoff, y - yoff), or mirrored, from
+ * x + xoff - 1 leftwards, when flip < 0. The game draws into an offscreen
+ * frame that is copied to the screen 40 rows down in colour (25 in LC):
+ * fitted on a frame, the outline matches the screen pixel for pixel. When
+ * the room is upside down (A5-0x45CE) rows count from the bottom of the
+ * offscreen frame (height A5-0x5A30), as the blitter does.
+ * The wrapper draws first, unchanged, then marks the shape's pixels in a
+ * mask of the screen: byte 0 the Prince, byte 1 the guard (a sword goes
+ * with whichever stands nearer). At the top of each game frame
+ * (light_fig_publish) that mask becomes the one the shadows use. */
+void fn_2_3dc4(uint32_t);
+static uint8_t *g_fig[2];                  /* [0] being drawn, [1] the last whole frame */
+static int g_fw, g_fh, g_fdrawn, g_fshown;
+static float g_fcx[2] = { -1e4f, -1e4f }, g_fcx_new[2];
+static int g_ftop[2], g_ftop_new[2];
+static void fig_mark(int ch, int sx, int sy){
+    if(sx < 0 || sy < 0 || sx >= g_fw || sy >= g_fh) return;
+    g_fig[0][((size_t)sy * g_fw + sx) * 2 + ch] = 255;
+    if(sy < g_ftop_new[ch]) g_ftop_new[ch] = sy;
+}
+static void w_blit(uint32_t e){
+    int set = (int16_t)m68k_r16(SP + 4), shape = (int16_t)m68k_r16(SP + 6),
+        x = (int16_t)m68k_r16(SP + 8), y = (int16_t)m68k_r16(SP + 10), flip = (int16_t)m68k_r16(SP + 12);
+    fn_2_3dc4(e);
+    uint32_t scr; int w, h, rb;
+    if(!pop_colour_screen(&scr, &w, &h, &rb)) return;
+    if(w != g_fw || h != g_fh){
+        free(g_fig[0]); free(g_fig[1]);
+        g_fig[0] = calloc((size_t)w * h, 2); g_fig[1] = calloc((size_t)w * h, 2);
+        g_fw = w; g_fh = h; g_fshown = 0;
+        if(!g_fig[0] || !g_fig[1]){ g_fw = g_fh = 0; return; }
+    }
+    if(!g_fdrawn){ memset(g_fig[0], 0, (size_t)w * h * 2); g_ftop_new[0] = g_ftop_new[1] = h; g_fcx_new[0] = g_fcx_new[1] = -1e4f; }
+    g_fdrawn = 1;
+    int ch;
+    if(set == 2) ch = (shape == 217 || shape == 218) ? -1 : 0;
+    else if(set == 5) ch = 1;
+    else if(set == 0) ch = 2;                                   /* a sword: decided below */
+    else ch = -1;
+    if(ch < 0) return;
+    uint32_t a5 = m68k_r32(0x904);
+    uint32_t ho = m68k_r32(a5 - 0x5A86 + (uint32_t)set * 4), hd = m68k_r32(a5 - 0x5A66 + (uint32_t)set * 4);
+    if(!ho || !hd) return;
+    uint32_t po = m68k_r32(ho), pd = m68k_r32(hd);
+    int32_t off = (int32_t)m68k_r32(po + (uint32_t)shape * 4);
+    if(off < 0) return;
+    uint32_t sp = pd + (uint32_t)off;
+    int sw = (int16_t)m68k_r16(sp), sh = (int16_t)m68k_r16(sp + 2), xo = (int16_t)m68k_r16(sp + 4), yo = (int16_t)m68k_r16(sp + 6);
+    if(sw <= 0 || sh <= 0 || sw > 640 || sh > 480) return;
+    int band = (w == 640 && h == 480) ? 40 : (w == 512 && h == 384) ? 25 : 0;
+    int left = flip < 0 ? x + xo - sw : x - xo, top = y - yo, vflip = 0;
+    if((int16_t)m68k_r16(a5 - 0x45CE)){ int bottom = (int16_t)m68k_r16(a5 - 0x5A30) - y + yo - 1; top = bottom - sh + 1; vflip = 1; }
+    top += band;
+    if(ch == 2){                                                /* the sword: whose? */
+        float c = left + sw * 0.5f, d0 = fabsf(c - g_fcx[0]), d1 = fabsf(c - g_fcx[1]);
+        ch = d1 < d0 ? 1 : 0;
+    } else g_fcx_new[ch] = left + sw * 0.5f;
+    /* the byte-code */
+    uint32_t p = sp + 8, end = p + 0x10000;
+    int px = 0, py = 0, nb = 0; uint32_t bp[8]; int bn[8];
+    for(int guard = 0; guard < 200000 && p < end; guard++){
+        int b = m68k_r8(p++);
+        if(b & 0x80){ py++; px = 0; }
+        int n = b & 0x1F;
+        if(n == 0x1F) n += m68k_r8(p++);
+        int op = (b >> 5) & 3;
+        if(op == 2) px += n + 1;
+        else if(op == 1 || (op == 0 && n)){
+            for(int k = 0; k <= n; k++, px++)
+                if(px < sw && py < sh) fig_mark(ch, flip < 0 ? left + sw - 1 - px : left + px, vflip ? top + sh - 1 - py : top + py);
+            p += op == 1 ? (uint32_t)n + 1 : 1;
+        }
+        else if(op == 0) break;
+        else if(n){ if(nb < 8){ bp[nb] = p; bn[nb] = n; nb++; } }
+        else if(!nb) break;
+        else if(--bn[nb - 1] >= 0) p = bp[nb - 1];
+        else nb--;
+    }
+}
+void light_fig_init(void){ m68k_register(pop_seg_base(2) + 0x3DC4, 0, w_blit); }
+void light_fig_publish(void){
+    if(!g_fdrawn) return;                    /* nothing drawn since: keep the last frame */
+    uint8_t *t = g_fig[0]; g_fig[0] = g_fig[1]; g_fig[1] = t;
+    g_fcx[0] = g_fcx_new[0]; g_fcx[1] = g_fcx_new[1];
+    g_ftop[0] = g_ftop_new[0]; g_ftop[1] = g_ftop_new[1];
+    g_fdrawn = 0; g_fshown = 1;
+}
+const uint8_t *light_fig_mask(int *w, int *h, int top[2]){
+    if(!g_fshown) return NULL;
+    *w = g_fw; *h = g_fh; top[0] = g_ftop[0]; top[1] = g_ftop[1];
+    return g_fig[1];
 }
 
 void light_free(void){
